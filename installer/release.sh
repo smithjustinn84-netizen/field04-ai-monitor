@@ -18,17 +18,17 @@ if [ -z "$run" ]; then
   echo "Waiting for GitHub to finish building the firmware..."
   gh run watch "$run" --exit-status >/dev/null || { echo "GitHub's firmware build failed: gh run view $run" >&2; exit 1; }
 fi
-installer/build.sh
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-cat "installer/FIELD-04 Installer.zip" >"$work/FIELD-04-Installer.zip"   # no spaces, so the link stays the same
 gh run download "$run" --name field04-firmware --dir "$work"
 mv "$work/firmware.factory.bin" "$work/field04-firmware.bin"
 if grep -aq '/Users/' "$work/field04-firmware.bin"; then echo "Stopped: a personal path is in the firmware." >&2; exit 1; fi
+installer/build.sh "$work/field04-firmware.bin"
+cat "installer/FIELD-04 Installer.zip" >"$work/FIELD-04-Installer.zip"   # no spaces, so the link stays the same
 gh release create "$version" "$work/FIELD-04-Installer.zip" "$work/field04-firmware.bin" \
   --target "$commit" --title "FIELD-04 $version" --latest \
-  --notes '1. **Flash the board** (one-click in Chrome/Edge at https://smithjustinn84-netizen.github.io/field04-ai-monitor/ or via `firmware/flash.sh --release`).
+  --notes '1. **New board, or firmware older than 1.3:** flash it once (one-click in Chrome/Edge at https://smithjustinn84-netizen.github.io/field04-ai-monitor/ or via `firmware/flash.sh --release`).
 
-2. **Install or update the Mac bridge**: open Terminal, paste this line and press Return.
+2. **Install or update the Mac bridge**: open Terminal, paste this line and press Return. Boards with firmware 1.3 or newer are then updated by themselves.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/smithjustinn84-netizen/field04-ai-monitor/main/install.sh | bash

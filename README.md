@@ -61,6 +61,14 @@ Then plug in the board. The bridge starts by itself every time you log in. You d
 
 Run the same line again to update. Your `config.json` is kept.
 
+### Board updates
+
+Updating the Mac also updates the board, over the same USB cable. Its screen goes dark for about a minute, then it starts by itself. The old firmware stays on the board until the new one has started and heard from the Mac. If that doesn't happen, the board goes back to the old one the next time it restarts.
+
+- Boards with firmware older than 1.3 can't do this yet. [Flash them once more](#1-set-up-the-board).
+- The firmware comes inside the installer. The bridge doesn't download any, and the board accepts it only over USB.
+- To turn it off, add `"update_board": false` to `config.json`.
+
 **Prefer to download it yourself?** Get [FIELD-04-Installer.zip](https://github.com/smithjustinn84-netizen/field04-ai-monitor/releases/latest/download/FIELD-04-Installer.zip), unpack it and follow "Read me first.txt".
 
 ### Which AI agents it shows
@@ -123,7 +131,8 @@ The bridge reads usage and chat titles from files that Claude Code, Codex and An
 ## Work on it
 
 - `field04_bridge.py`: the Mac program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
-- `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`.
+- `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
+- `tests/run.sh`: tests board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
 - `firmware/sim/preview.sh OUT`: draws every page on the Mac, without the board. Run `pio run` in `firmware/` once first, to download LVGL.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).

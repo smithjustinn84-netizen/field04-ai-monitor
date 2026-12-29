@@ -6,9 +6,10 @@
 #include <esp_heap_caps.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
+#include "ota.h"
 #include "ui.h"
 
-#define FW "field04-ai 1.2"
+#define FW "field04-ai 1.3"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -19,6 +20,7 @@ static volatile int wantPage = -1;
 static volatile uint32_t lastRx;
 static char toastMsg[64]; static bool toastOk; static volatile bool toastNew;
 static bool lit = true, manualSleep = false;
+static volatile bool dark;   // the display is off for an update
 
 // ---- CH422G control lines: bit1 touch reset, bit2 backlight, bit3 LCD reset, bit4 SD select.
 // Bit5 stays 0: the previous firmware did the same, and it keeps the USB link routed.
@@ -124,6 +126,10 @@ static void apply(JsonDocument &j) {
     if (j["toast"].is<const char *>()) { str(toastMsg, j["toast"]); toastOk = j["ok"] | true; toastNew = true; }
     xSemaphoreGive(stLock);
 }
+void ota_prepare() {   // loop() shows the notice and turns the display off
+    for (int i = 0; i < 100 && !dark; i++) vTaskDelay(pdMS_TO_TICKS(50));
+}
+static void restart() { delay(300); ESP.restart(); }   // the pause lets the last reply reach the Mac
 static void rxTask(void *) {
     static char line[8192]; size_t n = 0; bool over = false; uint32_t hello = 0; char b[120];
     for (;;) {
@@ -138,11 +144,14 @@ static void rxTask(void *) {
             n = 0; over = false;
             if (e) { snprintf(b, sizeof b, "{\"evt\":\"bad\",\"why\":\"%s\"}", e.c_str()); say(b); continue; }
             lastRx = millis();
+            ota_confirm();   // the display started and the Mac can reach us, so this program works
+            if (j["ota"].is<const char *>()) { bool again = ota_message(j, b, sizeof b); say(b); if (again) restart(); continue; }
             if (j["shot"] | false) wantShot = true;
             if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
             if (j["ai"].is<JsonArray>()) apply(j);
-            snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld}", (long)(j["q"] | -1L)); say(b);
+            snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1}", (long)(j["q"] | -1L), FW); say(b);
         }
+        if (ota_stalled()) restart();
         if (millis() - hello > 2000 && (!lastRx || millis() - lastRx > 3000)) {  // only when nobody is talking to us
             hello = millis();
             snprintf(b, sizeof b, "{\"evt\":\"hello\",\"fw\":\"%s\",\"touch\":%d,\"up\":%lu}", FW, gt, (unsigned long)millis() / 1000); say(b);
@@ -171,7 +180,7 @@ void setup() {
     Wire.beginTransmission(0x24); Wire.write(0x01); Wire.endTransmission();   // control lines are outputs
     lines(0x12); delay(10); lines(0x1A); delay(50);                            // reset the LCD, light still off
     touchInit();
-    if (!displayInit()) for (;;) { say("{\"evt\":\"error\",\"why\":\"display init failed\"}"); delay(2000); }
+    if (!displayInit()) for (;;) { ota_reject(); say("{\"evt\":\"error\",\"why\":\"display init failed\"}"); delay(2000); }
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return millis(); });
     lv_display_t *d = lv_display_create(W, HGT);
@@ -187,6 +196,13 @@ void setup() {
 }
 void loop() {
     static state_t s; static uint32_t quiet;
+    if (ota_active) {
+        if (!dark) {
+            ui_updating(); lv_refr_now(nullptr); manualSleep = false; backlight(true); delay(3000);   // time to read it
+            backlight(false); dark = true;
+        }
+        delay(50); return;
+    }
     if (fresh || toastNew) {
         xSemaphoreTake(stLock, portMAX_DELAY);
         bool f = fresh, t = toastNew; char m[64]; bool ok = toastOk;
