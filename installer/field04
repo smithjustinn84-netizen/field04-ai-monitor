@@ -113,8 +113,22 @@ run_esptool() {
   fi
 }
 
+# These two are global because the cleanup runs after cmd_flash has returned, when its locals are gone.
+FLASH_TMP=""
+FLASH_STOPPED=""
+
+cleanup_flash() {
+  [ -n "$FLASH_TMP" ] && rm -rf "$FLASH_TMP"
+  if [ -n "$FLASH_STOPPED" ] && [ -f "$PLIST" ]; then
+    echo "Restarting bridge..."
+    sleep 0.6
+    launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null ||
+      echo "The bridge didn't restart. Run: field04 start" >&2
+  fi
+}
+
 cmd_flash() {
-  local bin="" port="" tmp="" was_running=""
+  local bin="" port=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --bin)  bin=${2:?Give a .bin file path}; shift 2 ;;
@@ -130,30 +144,21 @@ cmd_flash() {
   fi
   [ -n "$port" ] && [ -e "$port" ] || { echo "No board found at /dev/cu.usbmodem*." >&2; exit 1; }
 
+  trap cleanup_flash EXIT
   if launchctl print "$JOB" >/dev/null 2>&1; then
-    was_running=1
+    FLASH_STOPPED=1
     echo "Stopping bridge..."
     stop_bridge
     sleep 0.3
   fi
 
-  cleanup_flash() {
-    [ -n "$tmp" ] && rm -rf "$tmp"
-    if [ -n "$was_running" ] && [ -f "$PLIST" ]; then
-      echo "Restarting bridge..."
-      sleep 0.6
-      launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || true
-    fi
-  }
-  trap cleanup_flash EXIT
-
   if [ -z "$bin" ]; then
-    tmp=$(mktemp -d)
+    FLASH_TMP=$(mktemp -d)
     echo "Downloading latest firmware binary..."
-    curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 -o "$tmp/field04-firmware.bin" "$RELEASE_FW_URL" || {
+    curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 -o "$FLASH_TMP/field04-firmware.bin" "$RELEASE_FW_URL" || {
       echo "Could not download latest firmware release." >&2; exit 1
     }
-    bin="$tmp/field04-firmware.bin"
+    bin="$FLASH_TMP/field04-firmware.bin"
   fi
 
   echo "Flashing $bin to $port..."

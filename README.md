@@ -23,6 +23,8 @@ Do this first so the Mac bridge isn't holding the USB port while you flash.
 
 Plug the board into your Mac and open the [FIELD-04 Web Flasher](https://smithjustinn84-netizen.github.io/field04-ai-monitor/) in Chrome or Edge. Click **Connect & Flash FIELD-04** and choose the `usbmodem…` port.
 
+This erases everything on the board, including the software it came with, without asking first. To be able to go back, save a backup with Option B before you flash.
+
 ### Option B: From Terminal (`firmware/flash.sh`)
 
 `firmware/flash.sh` auto-detects the USB port, pauses `local.field04-bridge` if it's already running, and restarts it afterwards. It uses `esptool` from your PATH or PlatformIO's bundled copy automatically (no separate `esptool` install required when PlatformIO is installed).
@@ -55,7 +57,7 @@ Open Terminal, paste this line and press Return:
 curl -fsSL https://raw.githubusercontent.com/smithjustinn84-netizen/field04-ai-monitor/main/install.sh | bash
 ```
 
-Then plug in the board. The bridge starts by itself every time you log in. You don't need a password, and it downloads its own copy of Python. It also adds a small `field04` helper command at `~/.local/bin/field04`.
+Then plug in the board. The bridge starts by itself every time you log in. You don't need a password, and it downloads its own copy of Python. It also adds a small `field04` helper command at `~/.local/bin/field04`. If Terminal can't find `field04` by name, the installer shows a line to paste that fixes it.
 
 Run the same line again to update. Your `config.json` is kept.
 
@@ -135,7 +137,7 @@ Commit and push your changes, then run this with the new version number:
 installer/release.sh v1.0.2
 ```
 
-It builds the Mac installer and merged `field04-firmware.bin`, publishes both to a GitHub release, and triggers GitHub Actions to update the WebSerial flasher page.
+It builds the Mac installer and merged `field04-firmware.bin`, publishes both to a GitHub release, and starts the GitHub Actions run that updates the WebSerial flasher page. The page always offers the latest release, not unreleased changes on `main`.
 
 ## License
 
