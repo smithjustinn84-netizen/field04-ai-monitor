@@ -36,6 +36,7 @@ showed at the end and open a new window.
   field04 logs -f     follow ~/Library/Logs/field04-bridge.log live
   field04 restart     restart the bridge
   field04 print       print the live JSON payload
+  field04 bluetooth on   use the board without the USB cable (or: off)
   field04 flash       pause bridge, flash latest release firmware, and restart
   field04 uninstall   remove FIELD-04 from this Mac
 
@@ -43,6 +44,11 @@ UPDATE
 Run a newer installer the same way. Your config.json is kept.
 The board is updated too: its screen goes dark for about a minute, then it
 starts by itself. Boards with firmware older than 1.3 need "field04 flash" once.
+
+WITHOUT THE USB CABLE
+Plug the board in, run "field04 bluetooth on", and wait for "Done". Then move the
+board to any USB charger. If macOS asks whether "python" may use Bluetooth, allow it.
+The board needs firmware 1.6 or newer.
 
 REMOVE
 Run "field04 uninstall", or open "Uninstall FIELD-04.command" in this folder:

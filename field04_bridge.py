@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyserial>=3.5", "psutil>=6", "pyusb>=1.2", "libusb-package>=1.0.26"]
+# dependencies = ["pyserial>=3.5", "psutil>=6", "pyusb>=1.2", "libusb-package>=1.0.26", "bleak>=3.1", "pycryptodome>=3.20"]
 # ///
 """FIELD-04 bridge: feeds the desk screen with AI usage and Mac stats, and runs its buttons.
 
@@ -10,6 +10,8 @@ Data:   uv run --script field04_bridge.py --print      (show what would be sent;
 Test:   uv run --script field04_bridge.py --selftest DIR   (check delivery, save pictures of each page)
 Update: uv run --script field04_bridge.py --update-board firmware.bin   (send the board this firmware, over USB)
 Stop:   Ctrl-C
+
+The board is on USB, or on Bluetooth once that's turned on (see "Bluetooth" below).
 
 Where the AI numbers come from (all on this Mac; no login tokens are read):
   Claude  limits: `claude -p "/usage"` (uses no tokens). Context: the last turn in ~/.claude/projects.
@@ -21,7 +23,7 @@ Alerts: an agent that worked for a while and finished, or Claude asking a questi
           waiting for permission to run something, so there's no alert for those.
 An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
-import base64, ctypes, fcntl, glob, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
+import asyncio, base64, ctypes, fcntl, glob, hashlib, hmac, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, uuid, zlib
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -803,6 +805,218 @@ class Stuck(Exception):
     pass
 
 
+# ---------- Bluetooth ----------
+# Off unless config.json has "bluetooth": true. The Mac then makes a random key and gives it to the board over the USB
+# cable, once. After that the two find and recognise each other by radio with it; firmware/src/wireless.h has the details.
+# The cable is always used when it's plugged in, and only the cable can carry new firmware or a new key.
+KEY_FILE = os.path.join(HERE, ".bluetooth-key")
+TO_BOARD, TO_MAC = "f1e1d04a-6b0c-4f53-9a55-0d2c5e1b7a01", "f1e1d04a-6b0c-4f53-9a55-0d2c5e1b7a02"
+
+
+def load_key():
+    try:
+        with open(KEY_FILE) as f:
+            k = bytes.fromhex(f.read().strip())
+        return k if len(k) == 32 else None
+    except (OSError, ValueError):
+        return None
+
+
+def make_key():
+    k = os.urandom(32)
+    with open(os.open(KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(k.hex())
+    return k
+
+
+def sign(key, label, data=b""):
+    return hmac.digest(key, label.encode() + data, "sha256")
+
+
+def board_id(key):
+    """What the board with this key advertises."""
+    return str(uuid.UUID(bytes=sign(key, "field04 id")[:16]))
+
+
+class Untrusted(Exception):
+    pass
+
+
+class Private:
+    """The Mac's side of the encrypted conversation in firmware/src/wireless.h."""
+    def __init__(self, key):
+        self.key, self.mine, self.keys = key, os.urandom(16), None
+        self.buf, self.sent, self.got = b"", 0, 0
+
+    def hello(self):
+        return b"\1" + self.mine
+
+    def feed(self, chunk):
+        """Takes one chunk. Returns a complete message, b"" once the board has proved itself, or None."""
+        self.buf += chunk[1:]
+        if len(self.buf) > 9000 or chunk[:1] not in (b"\0", b"\1"):
+            raise Untrusted("it sent something unreadable")
+        if chunk[0] == 0:
+            return None
+        from Crypto.Cipher import AES
+        b, self.buf = self.buf, b""
+        if not self.keys:
+            both = self.mine + b[1:17]
+            if len(b) != 49 or b[0] != 2 or not hmac.compare_digest(b[17:], sign(self.key, "field04 board", both)):
+                raise Untrusted("it doesn't have this Mac's key")
+            self.keys = sign(self.key, "field04 to board", both), sign(self.key, "field04 to mac", both)
+            return b""
+        c = AES.new(self.keys[1], AES.MODE_GCM, nonce=self.got.to_bytes(12, "big")); self.got += 1
+        try:
+            return c.decrypt_and_verify(b[:-16], b[-16:])
+        except ValueError:
+            raise Untrusted("a message was damaged") from None
+
+    def seal(self, b):
+        from Crypto.Cipher import AES
+        c = AES.new(self.keys[0], AES.MODE_GCM, nonce=self.sent.to_bytes(12, "big")); self.sent += 1
+        return b"".join(c.encrypt_and_digest(b))
+
+
+async def radio():
+    """One Bluetooth connection, in a process of its own: stdin goes to the board, and what the board says to stdout."""
+    from bleak import BleakClient, BleakScanner
+    def out(b):
+        sys.stdout.buffer.write(b + b"\n"); sys.stdout.buffer.flush()
+    key, loop, inbox, gone = load_key(), asyncio.get_running_loop(), asyncio.Queue(), asyncio.Event()
+    want, lines = board_id(key), asyncio.Queue()
+    def reader():
+        for line in sys.stdin.buffer:
+            loop.call_soon_threadsafe(lines.put_nowait, line.rstrip(b"\n"))
+        os._exit(0)  # the bridge has gone, or has finished with Bluetooth
+    threading.Thread(target=reader, daemon=True).start()
+    dev = None
+    while not dev:
+        dev = await BleakScanner.find_device_by_filter(lambda d, a: want in (u.lower() for u in a.service_uuids), timeout=30, service_uuids=[want])
+    async with BleakClient(dev, disconnected_callback=lambda _: loop.call_soon_threadsafe(gone.set)) as c:
+        p = Private(key)
+        size = max(20, min(c.mtu_size - 3, 512)) - 1
+        async def put(b):
+            for i in range(0, len(b), size):
+                await c.write_gatt_char(TO_BOARD, bytes([i + size >= len(b)]) + b[i:i + size], response=True)
+        await c.start_notify(TO_MAC, lambda _, b: loop.call_soon_threadsafe(inbox.put_nowait, bytes(b)))
+        await put(p.hello())
+        async def receive():
+            while True:
+                m = p.feed(await inbox.get())
+                if m == b"":
+                    out(b'{"evt":"radio"}'); ready.set()
+                elif m:
+                    out(m)
+        async def transmit():
+            await asyncio.wait_for(ready.wait(), 10)
+            while True:
+                await put(p.seal(await lines.get()))
+        ready = asyncio.Event()
+        jobs = [asyncio.ensure_future(x) for x in (receive(), transmit(), gone.wait())]
+        done, _ = await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+        for j in jobs:
+            j.cancel()
+        for j in done:
+            j.result()
+
+
+def radio_main():
+    why = None
+    try:
+        asyncio.run(radio())
+    except ImportError as e:
+        why = f"a part is missing ({e.name}). Run the installer again, or: uv pip install bleak pycryptodome"
+    except Untrusted as e:
+        why = f"refused the board: {e}"
+    except Exception as e:
+        why = f"{e}" or type(e).__name__
+    if why:
+        print(json.dumps({"evt": "radio", "err": why}), flush=True)
+    os._exit(0)  # a normal exit would trip over the thread that is still waiting for stdin
+
+
+class RadioPort:
+    """The Bluetooth process behind the few serial-port methods that Link uses. If macOS stops it, USB still works."""
+    in_waiting, radio = 1, True
+
+    def __init__(self):
+        self.p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--radio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+        self.got, self.cond, self.ended = b"", threading.Condition(), False
+        self.t = threading.Thread(target=self._collect, daemon=True); self.t.start()
+
+    def _collect(self):
+        while b := self.p.stdout.read(4096):
+            with self.cond:
+                self.got += b; self.cond.notify()
+        with self.cond:
+            self.ended = True; self.cond.notify()
+
+    def state(self):
+        """"up", "looking", or why it stopped."""
+        with self.cond:
+            first = self.got.split(b"\n", 1)[0] if b"\n" in self.got else b""
+            if first:
+                return json.loads(first).get("err") or "up"
+            return f"it stopped (code {self.p.wait()})" if self.ended else "looking"
+
+    def read(self, _):
+        with self.cond:
+            if not self.got and not self.ended:
+                self.cond.wait(0.05)
+            if not self.got and self.ended:
+                raise serial.SerialException("Bluetooth connection lost")
+            b, self.got = self.got, b""
+            return b
+
+    def write(self, b):
+        try:
+            self.p.stdin.write(b)
+        except OSError:
+            raise serial.SerialException("Bluetooth connection lost") from None
+
+    def close(self):
+        self.p.kill(); self.p.wait(); self.p.stdin.close(); self.t.join(); self.p.stdout.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+class Radio:
+    """Decides when to look for the board by Bluetooth: it's turned on, this Mac has a key, and no cable is plugged in."""
+    def __init__(self):
+        self.port, self.next, self.fails, self.said = None, 0, 0, None
+
+    def stop(self):
+        if self.port:
+            self.port.close(); self.port = None
+
+    def poll(self):
+        """The connected port, once there is one."""
+        if load_config().get("bluetooth") is not True or not load_key():
+            return self.stop()
+        if not self.port:
+            if time.time() < self.next:
+                return None
+            self.port = RadioPort()
+        s = self.port.state()
+        if s == "up":
+            self.fails, self.said = 0, None
+            port, self.port = self.port, None
+            return port
+        if s != "looking":
+            self.stop(); self.retry()
+            if s != self.said:
+                log("Bluetooth:", s); self.said = s
+
+    def retry(self):
+        self.fails += 1
+        self.next = time.time() + min(60, 2 ** self.fails)
+
+
 # ---------- board firmware ----------
 # The installer puts the matching board firmware next to this file. A board with older firmware gets it over USB.
 # Nothing is downloaded here, and a copy run from the source folder has no such file, so it leaves the board alone.
@@ -858,6 +1072,8 @@ class Link:
         self.quiet_until, self.last_ack = time.time() + 1.5, None
         self.fw, self.can_update, self.ota, self.checked = None, False, None, False
         self.told = 0
+        self.radio, self.answered = getattr(port, "radio", False), 0
+        self.bt, self.key_sent, self.key_ok, self.bt_told = None, 0, None, False
 
     def _refresh_media(self):
         time.sleep(0.25)
@@ -899,10 +1115,13 @@ class Link:
         if e == "ack":
             self.acked, self.last_ack = self.acked + 1, time.time()
             self.fw, self.can_update = version_of(m.get("fw")), bool(m.get("ota"))  # firmware before 1.3 says neither
+            self.bt, self.answered = m.get("bt"), m.get("q", 0)  # firmware before 1.6 has no Bluetooth
+        elif e == "key":
+            self.key_ok = m.get("ok")
         elif e == "ota":
             self.ota, self.last_ack = m, time.time()
         elif e == "bad":
-            self.bad += 1; log("the board could not read a message:", m.get("why"))
+            self.bad += 1; self.answered = self.q; log("the board could not read a message:", m.get("why"))
         elif e == "boot":
             log("board started:", m.get("fw")); self.quiet_until = time.time() + 0.5
         elif e == "error":
@@ -982,9 +1201,38 @@ class Link:
             self.update_board(bundled[1])
             log("the board has the new firmware and is restarting")
 
+    def check_bluetooth(self):
+        """Over the cable: give the board this Mac's key when Bluetooth is turned on, and take it back when it's turned off."""
+        if self.radio or not self.acked or time.time() - self.key_sent < 10:
+            return
+        on, key = load_config().get("bluetooth") is True, load_key()
+        if self.bt is None:
+            if on and not self.bt_told:
+                self.bt_told = True
+                log("Bluetooth needs board firmware 1.6 or newer")
+        elif on and self.bt == "failed":
+            if not self.bt_told:
+                self.bt_told = True
+                log("the board couldn't start Bluetooth, so it only works over USB")
+        elif on and (not key or self.bt != board_id(key)):
+            self.give_key((key or make_key()).hex(), "Bluetooth is on. You can unplug the cable")
+        elif not on and key and self.bt in (board_id(key), "failed"):
+            if self.give_key("", "Bluetooth is off"):
+                os.remove(KEY_FILE)
+
+    def give_key(self, text, done):
+        self.key_sent, self.key_ok = time.time(), None
+        self.send({"key": text})
+        end = time.time() + 3
+        while self.key_ok is None and time.time() < end:
+            self.pump(0.05)
+        log(done if self.key_ok else "the board didn't save the Bluetooth setting; trying again")
+        return self.key_ok
+
     def step(self, every=1.0):
         if time.time() < self.quiet_until:
             return self.pump(0.1)
+        self.check_bluetooth()
         d = self.r.snapshot()
         al = d.get("al")
         if al and self.acked and (self.fw or (1, 2)) < (1, 4) and al["id"] > self.told and not self.toast:
@@ -994,7 +1242,8 @@ class Link:
         d, self.toast, self.dirty = d | self.toast, {}, False
         self.send(d)
         t = time.time() + every
-        while time.time() < t and not self.toast and not self.dirty:
+        # Bluetooth is slower than USB, so the next message also waits until this one has been answered.
+        while (time.time() < t and not self.toast and not self.dirty) or (self.radio and self.answered < self.q):
             self.pump(0.05)
 
     def shot(self, path):
@@ -1021,7 +1270,22 @@ class Link:
             f.write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 800, 480, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(bytes(rows))) + c(b"IEND", b""))
 
 
+def use_radio(port, mac, readings, air):
+    """Runs the display by Bluetooth until that ends, is turned off, or the cable is plugged in."""
+    with port:
+        log("connected on Bluetooth")
+        k = Link(port, mac, readings)
+        try:
+            while not find_port() and load_config().get("bluetooth") is True:
+                k.step()
+        except (Stuck, serial.SerialException) as e:
+            log("link lost, retrying:", str(e) or "the board stopped answering")
+            air.retry()
+
+
 def main():
+    if "--radio" in sys.argv:
+        return radio_main()
     mac = Mac()
     readings = Readings(mac)
     if "--print" in sys.argv:
@@ -1065,14 +1329,19 @@ def main():
                 k.send({"page": i}); k.step(0.6); k.shot(f"{out}/{n}.png")
             k.send({"page": 0}); k.pump(0.5)
         return
-    waiting, stuck, bundled = False, 0, load_firmware(FIRMWARE)
+    waiting, stuck, bundled, air = False, 0, load_firmware(FIRMWARE), Radio()
     while True:
         dev = find_port()
         if not dev:
             if not waiting:
                 log("waiting for the board to be plugged in"); waiting = True
-            time.sleep(1)
+            port = air.poll()
+            if port:
+                use_radio(port, mac, readings, air); waiting = False
+            else:
+                time.sleep(1)
             continue
+        air.stop()
         try:
             with open_port(dev) as s:
                 log("connected on", dev); waiting = False

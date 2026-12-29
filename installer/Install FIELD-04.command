@@ -59,7 +59,8 @@ check_runtime() {
   "$1/venv/bin/python" -I -B - "$2" >"$STAGE/check.txt" 2>&1 <<'PY'
 import importlib.util, sys
 from zoneinfo import ZoneInfo
-import libusb_package, psutil, serial, usb.core
+import bleak, libusb_package, psutil, serial, usb.core
+from Crypto.Cipher import AES
 ZoneInfo("America/New_York")
 assert libusb_package.get_libusb1_backend() is not None, "USB library did not load"
 spec = importlib.util.spec_from_file_location("bridge", sys.argv[1])

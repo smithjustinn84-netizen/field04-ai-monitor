@@ -21,6 +21,7 @@ Usage: field04 <command>
   restart             Restart the background bridge (picks up newly installed CLIs)
   logs [-f]           Show the bridge log (-f to follow live)
   print               Print the current JSON payload without touching the board
+  bluetooth on|off    Use the board without the USB cable (needs it plugged in once)
   flash [--bin FILE]  Stop the bridge, flash firmware to the board, and restart
   uninstall           Run the FIELD-04 uninstaller
 EOF
@@ -70,11 +71,11 @@ cmd_status() {
   for p in /dev/cu.usbmodem*; do
     if [ -e "$p" ]; then port=$p; break; fi
   done
-  if [ -n "$port" ]; then
-    echo "Board:  plugged in ($port)"
-  else
-    echo "Board:  not detected at /dev/cu.usbmodem*"
-  fi
+  case "$(grep -E 'connected on|link lost|waiting for the board' "$LOG" 2>/dev/null | tail -1)" in
+    *"connected on Bluetooth"*) echo "Board:  connected by Bluetooth" ;;
+    *) if [ -n "$port" ]; then echo "Board:  plugged in ($port)"
+       else echo "Board:  not detected at /dev/cu.usbmodem*"; fi ;;
+  esac
 
   if [ -f "$LOG" ]; then
     echo ""
@@ -98,6 +99,36 @@ cmd_print() {
   path=$(bridge_path)
   [ -n "$py" ] && [ -x "$py" ] || { echo "Installed FIELD-04 runtime not found." >&2; exit 1; }
   PATH="${path:-$PATH}:$HOME/.local/bin" "$py" "$DEST/field04_bridge.py" --print
+}
+
+cmd_bluetooth() {
+  local py start i
+  case "${1:-}" in on|off) ;; *) echo "Usage: field04 bluetooth on|off" >&2; exit 1 ;; esac
+  py=$(bridge_python)
+  [ -n "$py" ] && [ -x "$py" ] || { echo "Installed FIELD-04 runtime not found." >&2; exit 1; }
+  start=$(cat "$LOG" 2>/dev/null | wc -c)
+  "$py" -I - "$DEST/config.json" "$1" <<'PY' || exit 1
+import json, os, sys
+path, on = sys.argv[1], sys.argv[2] == "on"
+try:
+    with open(path) as f: c = json.load(f)
+except FileNotFoundError: c = {}
+except ValueError as e: sys.exit(f"config.json has a mistake in it, so it was left alone: {e}")
+c["bluetooth"] = on
+with open(path + ".new", "w") as f: json.dump(c, f, indent=2); f.write("\n")
+os.replace(path + ".new", path)
+PY
+  if [ "$1" = off ]; then echo "Bluetooth is off on this Mac. The board forgets this Mac the next time it's plugged in."; return; fi
+  echo "Bluetooth is on for this Mac. Setting up the board, which has to be plugged in..."
+  for i in $(seq 1 30); do
+    case "$(tail -c "+$((start + 1))" "$LOG" 2>/dev/null)" in
+      *"You can unplug the cable"*) echo "Done. You can move the board to any USB charger. If macOS asks whether \"python\" may use Bluetooth, allow it."; return ;;
+      *"needs board firmware"*) echo "The board's firmware is too old. Run: field04 flash" >&2; exit 1 ;;
+      *"couldn't start Bluetooth"*) echo "The board couldn't start Bluetooth, so keep using the cable." >&2; exit 1 ;;
+    esac
+    sleep 0.5
+  done
+  echo "Nothing yet. If the board was set up before, you can unplug it. If not, plug it in and it's set up by itself."
 }
 
 run_esptool() {
@@ -172,6 +203,7 @@ case "${1:-status}" in
   restart)   stop_bridge; sleep 0.3; start_bridge; echo "Bridge restarted." ;;
   logs)      shift; cmd_logs "${1:-}" ;;
   print)     cmd_print ;;
+  bluetooth) shift; cmd_bluetooth "$@" ;;
   flash)     shift; cmd_flash "$@" ;;
   uninstall) exec /bin/bash "$DEST/Uninstall FIELD-04.command" ;;
   -h|--help|help) usage ;;
