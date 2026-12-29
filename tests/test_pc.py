@@ -1,5 +1,5 @@
 """The Linux and Windows parts, run on those systems. None has a board, and a test machine may have no sound or screen."""
-import json, os, sys, unittest
+import json, os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import field04_bridge as B
@@ -31,6 +31,11 @@ class Pc(unittest.TestCase):
         self.assertFalse(pc.computer().open_app("No Such App"))
 
     def test_one_at_a_time(self):
+        with tempfile.TemporaryDirectory() as d:   # not the usual place, where an installed bridge may hold it
+            self.addCleanup(setattr, tempfile, "tempdir", tempfile.tempdir); tempfile.tempdir = d
+            self.one_at_a_time()
+
+    def one_at_a_time(self):
         a = B.only_one()
         with self.assertRaises(SystemExit): B.only_one()
         a.close()

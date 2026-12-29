@@ -3,7 +3,7 @@
 field04_bridge.py uses this instead of its Mac parts. Whatever a computer doesn't have is left out or
 answered with a short message on the display; it never stops the bridge.
 """
-import ctypes, glob, os, re, shutil, subprocess, sys, time, webbrowser
+import _ctypes, ctypes, glob, os, re, shutil, subprocess, sys, time, webbrowser
 
 import psutil
 
@@ -231,9 +231,12 @@ class Linux(Pc):
             self.caf.terminate(); self.caf.wait(5)
             return True
         # tail stops when the bridge does, so the computer is never kept awake by accident
-        self.caf = spawn("systemd-inhibit", "--what=idle:sleep", "--who=FIELD-04", "--why=Keep awake is on", "tail", f"--pid={os.getpid()}", "-f", "/dev/null")
-        time.sleep(0.3)
-        return self.caffeinated()
+        for what in ("idle:sleep", "idle"):  # blocking sleep outright isn't always allowed
+            self.caf = spawn("systemd-inhibit", f"--what={what}", "--who=FIELD-04", "--why=Keep awake is on", "tail", f"--pid={os.getpid()}", "-f", "/dev/null")
+            time.sleep(0.3)
+            if self.caffeinated():
+                return True
+        return False
 
     def lock(self):
         for c in (["loginctl", "lock-session"], ["xdg-screensaver", "lock"]):
@@ -263,6 +266,10 @@ class Linux(Pc):
         return "Not available on Linux", False
 
 
+# What the sound library raises when there is no speaker or microphone. Windows' own error type isn't an OSError.
+NO_DEVICE = (OSError, AttributeError, ValueError, getattr(_ctypes, "COMError", OSError))
+
+
 class Windows(Pc):
     def __init__(self):
         super().__init__()
@@ -288,21 +295,21 @@ class Windows(Pc):
         try:
             e = self.endpoint(which)
             return round(e.GetMasterVolumeLevelScalar() * 100), bool(e.GetMute())
-        except (OSError, AttributeError, ValueError):  # no such device
+        except NO_DEVICE:  # no such device
             return None
 
     def set_level(self, which, v):
         try:
             self.endpoint(which).SetMasterVolumeLevelScalar(v / 100, None)
             return True
-        except (OSError, AttributeError, ValueError):
+        except NO_DEVICE:
             return False
 
     def set_mute(self, which, on):
         try:
             self.endpoint(which).SetMute(int(on), None)
             return True
-        except (OSError, AttributeError, ValueError):
+        except NO_DEVICE:
             return False
 
     def get_bright(self):
