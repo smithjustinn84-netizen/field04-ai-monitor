@@ -1,9 +1,10 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyserial>=3.5", "psutil>=6", "pyusb>=1.2", "libusb-package>=1.0.26"]
+# dependencies = ["pyserial>=3.5", "psutil>=6", "pyusb>=1.2", "libusb-package>=1.0.26", "tzdata; sys_platform == 'win32'", "pycaw; sys_platform == 'win32'"]
 # ///
-"""FIELD-04 bridge: feeds the desk screen with AI usage and Mac stats, and runs its buttons.
+"""FIELD-04 bridge: feeds the desk screen with AI usage and computer stats, and runs its buttons.
+It runs on a Mac, and on Linux and Windows together with field04_pc.py.
 
 Run:    uv run --script field04_bridge.py
 Data:   uv run --script field04_bridge.py --print      (show what would be sent; no board needed)
@@ -21,13 +22,18 @@ Alerts: an agent that worked for a while and finished, or Claude asking a questi
           waiting for permission to run something, so there's no alert for those.
 An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
-import base64, ctypes, fcntl, glob, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, ctypes, glob, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback, zlib
+from contextlib import closing
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import psutil
 import serial
 from serial.tools import list_ports
+
+MAC = sys.platform == "darwin"
+if not MAC:
+    import field04_pc as pc  # the same jobs, done the Linux or Windows way
 
 VID, PID = 0x303A, 0x1001  # Espressif built-in USB serial
 HOME = os.path.expanduser("~")
@@ -55,7 +61,7 @@ def load_config():
     try:
         m = os.path.getmtime(_CONFIG_PATH)
         if m != _config_mtime:
-            with open(_CONFIG_PATH) as f:
+            with open(_CONFIG_PATH, encoding="utf-8-sig") as f:
                 CONFIG = json.load(f)
             _config_mtime = m
     except (OSError, ValueError):
@@ -72,18 +78,28 @@ def log(*a):
 
 def run(*argv, timeout=5, **kw):
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **kw).stdout.strip()
+        return subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, stdin=subprocess.DEVNULL,
+                              **({} if MAC else pc.QUIET), **kw).stdout.strip()
     except (subprocess.TimeoutExpired, OSError) as e:
         log("command failed:", argv[0], type(e).__name__)
         return ""
 
 
 def tool(name):
-    p = shutil.which(name) or f"{HOME}/.local/bin/{name}"
-    return p if os.path.exists(p) else None
+    places = [f"{HOME}/.local/bin/{name}"]
+    if sys.platform == "win32":
+        places = [f"{HOME}\\.local\\bin\\{name}.exe", f"{os.environ.get('LOCALAPPDATA', HOME)}\\{name}\\bin\\{name}.exe"]
+    return shutil.which(name) or next((p for p in places if os.path.exists(p)), None)
+
+
+_app_seen = {}
 
 
 def installed(i):
+    if not MAC:  # looking through the menus takes a moment, so only every few minutes
+        if _app_seen.get(i, (0, 0))[1] < time.monotonic():
+            _app_seen[i] = pc.computer().has_app(i), time.monotonic() + 300
+        return bool(tool(COMMANDS[i]) or _app_seen[i][0])
     return bool(tool(COMMANDS[i]) or any(glob.glob(f"{glob.escape(d)}/{f}") for d in APP_DIRS for f in APP_FILES[i]))
 
 
@@ -420,7 +436,7 @@ class Codex:
         self.cache, self.limits, self.read_at = {}, {}, 0
 
     def parse(self, path):
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             meta = (json.loads(f.readline()).get("payload") or {})
         r = {"sub": not isinstance(meta.get("source"), str), "id": meta.get("id"), "cwd": meta.get("cwd") or "", "working": None}
         for d in tail_json(path, 3_000_000):
@@ -445,7 +461,7 @@ class Codex:
     def sessions(self):
         names = {}
         try:
-            for l in open(f"{HOME}/.codex/session_index.jsonl"):
+            for l in open(f"{HOME}/.codex/session_index.jsonl", encoding="utf-8"):
                 d = json.loads(l); names[d["id"]] = d["thread_name"]
         except (OSError, ValueError, KeyError):
             pass
@@ -527,7 +543,7 @@ class Gemini:
             try:
                 with tempfile.TemporaryDirectory() as d:
                     copy_db(f, f"{d}/c.db")
-                    with sqlite3.connect(f"{d}/c.db") as c:
+                    with closing(sqlite3.connect(f"{d}/c.db")) as c:
                         row = c.execute("select data from gen_metadata order by idx desc limit 1").fetchone()
                 got = {}
                 for path, v in proto(row[0]) if row else []:
@@ -552,7 +568,7 @@ class Gemini:
                         continue
                     copy_db(f, f"{d}/{i}.db")
                     try:
-                        with sqlite3.connect(f"{d}/{i}.db") as c:
+                        with closing(sqlite3.connect(f"{d}/{i}.db")) as c:
                             for r in c.execute("select conversation_id, title, step_count, last_modified_time, status, not_fully_idle from conversation_summaries "
                                                "where nesting_depth = 0 order by last_modified_time desc limit 8"):
                                 rows[r[0]] = r
@@ -714,8 +730,8 @@ class AI:
 
 # ---------- Mac readings ----------
 def top_apps():
-    use = {}
-    for line in run("ps", "-axo", "pcpu=,comm=").splitlines():
+    use = {} if MAC else pc.busiest()
+    for line in run("ps", "-axo", "pcpu=,comm=").splitlines() if MAC else ():
         p = line.split(None, 1)
         if len(p) == 2:
             m = re.search(r"/([^/]+)\.app/", p[1])
@@ -727,7 +743,7 @@ def top_apps():
 
 def now_playing():
     try:
-        d = json.loads(run("osascript", "-l", "JavaScript", "-e", NOW_PLAYING) or "{}")
+        d = json.loads(run("osascript", "-l", "JavaScript", "-e", NOW_PLAYING) or "{}") if MAC else pc.computer().now_playing()
     except ValueError:
         d = {}
     return {"mt": clean(d.get("mt"), 63), "ma": clean(d.get("ma") or d.get("ms"), 47), "mp": d.get("mp", 0)}
@@ -764,10 +780,10 @@ class Readings:
         t0, n0 = self.net
         n1, t1 = psutil.net_io_counters(), time.time()
         self.net, dt = (t1, n1), max(t1 - t0, 0.05)
-        return {"dim": night_level(now), "time": now.strftime("%H:%M"), "date": now.strftime("%A %-d %B"), **self.ai.snapshot(),
+        return ({} if MAC else {"pc": 1}) | {"dim": night_level(now), "time": now.strftime("%H:%M"), "date": f"{now:%A} {now.day} {now:%B}", **self.ai.snapshot(),
                 "mac": {"cpu": round(psutil.cpu_percent()), "ram": round(vm.percent),
                         "rt": f"{(vm.total - vm.available) / 2**30:.1f} of {vm.total / 2**30:.0f} GB",
-                        "dsk": round(psutil.disk_usage("/System/Volumes/Data").percent),
+                        "dsk": round(psutil.disk_usage("/System/Volumes/Data" if MAC else os.path.splitdrive(HOME)[0] + "/").percent),
                         "bat": round(bat.percent) if bat else 100, "ac": int(bat.power_plugged) if bat else 1,
                         "up": round(max(0, n1.bytes_sent - n0.bytes_sent) / dt / 1024),
                         "dn": round(max(0, n1.bytes_recv - n0.bytes_recv) / dt / 1024), "top": d.get("top", [])},
@@ -792,7 +808,9 @@ def open_port(dev, restart=False):
 
 
 def usb_reconnect():
-    """Like unplugging and replugging, for when the USB link itself is stuck."""
+    """Like unplugging and replugging, for when the USB link itself is stuck. Windows doesn't allow it."""
+    if sys.platform == "win32":
+        return
     import libusb_package, usb.core
     d = list(usb.core.find(find_all=True, idVendor=VID, idProduct=PID, backend=libusb_package.get_libusb1_backend()))
     if len(d) == 1:
@@ -1021,8 +1039,25 @@ class Link:
             f.write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 800, 480, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(bytes(rows))) + c(b"IEND", b""))
 
 
+def only_one():
+    """Hold a lock for as long as this runs, or stop if another bridge has it."""
+    f = open(os.path.join(tempfile.gettempdir(), "field04-bridge.lock"), "w")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("The FIELD-04 bridge is already running.")
+    return f
+
+
 def main():
-    mac = Mac()
+    if not MAC:
+        pc.log = log
+    mac = Mac() if MAC else pc.computer()
     readings = Readings(mac)
     if "--print" in sys.argv:
         readings.ai.poll(); readings.ai.scan()
@@ -1032,11 +1067,7 @@ def main():
     chosen = None
     if "--update-board" in sys.argv:
         chosen = load_firmware(sys.argv[-1]) or sys.exit("That isn't a usable firmware file. It should be PlatformIO's firmware.bin.")
-    lock = open(os.path.join(tempfile.gettempdir(), "field04-bridge.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit("The FIELD-04 bridge is already running.")
+    lock = only_one()
     if chosen:
         with open_port(find_port() or sys.exit("Board not found.")) as s:
             k = Link(s, mac, readings)
@@ -1065,6 +1096,7 @@ def main():
                 k.send({"page": i}); k.step(0.6); k.shot(f"{out}/{n}.png")
             k.send({"page": 0}); k.pump(0.5)
         return
+    denied = False
     waiting, stuck, bundled = False, 0, load_firmware(FIRMWARE)
     while True:
         dev = find_port()
@@ -1097,12 +1129,32 @@ def main():
                 log("recovery step failed:", repr(e))
             time.sleep(min(30, 2 * stuck))
         except (serial.SerialException, OSError) as e:
-            log("link lost, retrying:", e)
+            if getattr(e, "errno", 0) == 13 and not MAC:
+                if not denied:
+                    log("this account isn't allowed to use the board yet, or another program is using it. On Linux, run: field04 allow-usb")
+                denied = True
+            else:
+                log("link lost, retrying:", e)
             time.sleep(2)
+
+
+def background(path):
+    """For Windows, where nothing else keeps a log or starts the bridge again after a problem."""
+    big = os.path.exists(path) and os.path.getsize(path) > 2_000_000
+    sys.stdout = sys.stderr = open(path, "w" if big else "a", encoding="utf-8", buffering=1)
+    while True:
+        try:
+            return main()
+        except Exception:
+            traceback.print_exc()
+            time.sleep(10)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        if "--log" in sys.argv:
+            background(sys.argv[sys.argv.index("--log") + 1])
+        else:
+            main()
     except KeyboardInterrupt:
         print()

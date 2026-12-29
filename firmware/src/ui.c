@@ -23,6 +23,8 @@ static void (*sleep_cb)(void);
 static state_t S;
 static bool have, live;
 static int cur_page;
+static lv_obj_t *b_lock;
+static const char *host(const char *mac, const char *pc) { return S.pc ? pc : mac; }
 static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep, *b_focus_hdr, *toast, *body;
 static lv_timer_t *toast_timer;
 
@@ -378,7 +380,7 @@ static void build_controls(lv_obj_t *p) {
     button(p, 450, 190, 160, 82, "Hide others", &font_20, on_sys, "hide_others");
     button(p, 620, 190, 160, 82, "Plain paste", &font_20, on_sys, "plain_paste");
     b_focus = button(p, 450, 283, 160, 82, "Focus 25 min", &font_20, on_focus, NULL);
-    button(p, 620, 283, 160, 82, "Lock Mac", &font_20, on_sys, "lock");
+    b_lock = button(p, 620, 283, 160, 82, "Lock Mac", &font_20, on_sys, "lock");
 }
 
 static void animate(lv_timer_t *t) {
@@ -416,7 +418,7 @@ void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
     if (!on) show(al.box, false);
-    set(l_link, on ? "" : have ? "No data from the Mac" : "Waiting for the Mac bridge");
+    set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
     if (!on) for (int i = 0; i < AI_COUNT; i++) col[i].av.mood = MOOD_ASLEEP;
     update_hdr();
@@ -427,6 +429,9 @@ void ui_update(const state_t *s) {
     char b[96];
     S = *s; have = true; ui_link(true);
     set(l_time, s->time); set(l_date, s->date);
+    set(lv_obj_get_child(tabs[2], 0), host("Mac", "PC")); set(lv_obj_get_child(b_lock, 0), host("Lock Mac", "Lock PC"));
+    set(ai_empty, host("No AI agents found on this Mac\nInstall Claude, Codex or Antigravity and it appears here",
+                       "No AI agents found on this PC\nInstall Claude, Codex or Antigravity and it appears here"));
     int off = 0;
     for (int i = 0; i < AI_COUNT; i++) off |= (s->ai[i].off ? 1 : 0) << i;
     if (off != ai_off) layout_ai(off);
@@ -513,7 +518,7 @@ void ui_init(void (*send_line)(const char *)) {
     lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLLABLE);
     l_time = text(sc, 20, 6, 100, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
     l_date = text(sc, 106, 13, 300, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
-    l_link = text(sc, 410, 13, 370, &font_20, C_WARN, LV_TEXT_ALIGN_RIGHT, "Waiting for the Mac bridge");
+    l_link = text(sc, 410, 13, 370, &font_20, C_WARN, LV_TEXT_ALIGN_RIGHT, "Waiting for the computer");
     b_focus_hdr = button(sc, 570, 8, 126, 30, "Focus 25:00", &font_16, on_focus_hdr, NULL);
     lv_obj_set_style_bg_color(b_focus_hdr, H(0x3A3222), 0);
     lv_obj_set_style_radius(b_focus_hdr, 8, 0);
