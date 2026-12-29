@@ -93,11 +93,11 @@ build_runtime() {
   RT=$NEW_RT
 }
 
-# Writes the login item, and reports which AI command-line tools it can reach.
+# Writes the login item, and reports which AI agents it can find.
 write_plist() {
-  "$RT/venv/bin/python" -I -B - "$DEST" "$RT" "$LABEL" "$LOG" "$STAGE/job.plist" <<'PY'
-import os, plistlib, pwd, re, shutil, subprocess, sys, tempfile
-dest, rt, label, log, out = sys.argv[1:]
+  "$RT/venv/bin/python" -I -B - "$DEST" "$RT" "$LABEL" "$LOG" "$STAGE/job.plist" "$STAGE/app/field04_bridge.py" <<'PY'
+import importlib.util, os, plistlib, pwd, re, shutil, subprocess, sys, tempfile
+dest, rt, label, log, out, bridge = sys.argv[1:]
 home = os.path.expanduser("~")
 
 def login_path():
@@ -117,7 +117,7 @@ def login_path():
         m = re.findall(r"^@@PATH=(.*)$", f.read(), re.M)
     return [d for d in m[-1].split(":") if d.startswith("/")] if m else []
 
-found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(login_path())) for t in ("claude", "agy", "node")) if p]
+found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(login_path())) for t in ("claude", "codex", "agy", "node")) if p]
 std = [f"{home}/.local/bin", f"{home}/.claude/local", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 path = ":".join(dict.fromkeys(found + std))
 with open(out, "wb") as f:
@@ -125,9 +125,23 @@ with open(out, "wb") as f:
                    "WorkingDirectory": dest, "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
                    "EnvironmentVariables": {"PATH": path, "LANG": "en_US.UTF-8"},
                    "StandardOutPath": log, "StandardErrorPath": log}, f)
-for tool, name in (("claude", "Claude"), ("agy", "Gemini")):
-    print(f"  {name} limits: " + (f"the '{tool}' command was found; sign in to it if you haven't" if shutil.which(tool, path=path)
-          else f"need the '{tool}' command. Install it and sign in, then run this installer again"))
+
+os.environ["PATH"] = path   # look for the agents the way the bridge will
+spec = importlib.util.spec_from_file_location("bridge", bridge)
+b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
+missing = []
+for i, name in enumerate(b.NAMES):
+    cmd = b.COMMANDS[i]
+    if not b.installed(i):
+        missing.append(name)
+    elif cmd == "codex":
+        print("  Codex: found")
+    elif b.tool(cmd):
+        print(f"  {name}: found. For its usage limits, sign in to the '{cmd}' command if you haven't")
+    else:
+        print(f"  {name}: found, but its usage limits need the '{cmd}' command. Install it and sign in, then run this installer again")
+if missing:
+    print(f"  Not on this Mac: {', '.join(missing)}. The screen leaves out what isn't installed, and adds it if you install it later")
 PY
 }
 

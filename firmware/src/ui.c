@@ -27,9 +27,10 @@ static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep
 static lv_timer_t *toast_timer;
 
 typedef struct { lv_obj_t *label, *value, *bar; int w; } meter_t;
-static struct { avatar_t av; lv_obj_t *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
+static struct { avatar_t av; lv_obj_t *box, *line, *name, *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
 static struct { lv_obj_t *row, *title, *sub, *bar, *pct, *st; avatar_t av; } row[MAX_SES];
-static lv_obj_t *ses_empty, *strip[5];
+static lv_obj_t *ses_empty, *ai_empty, *strip[5];
+static int ai_off;  // one bit for each agent that is hidden
 static lv_obj_t *m_cpu, *chart, *m_top[MAX_TOP], *m_topv[MAX_TOP], *m_net;
 static lv_chart_series_t *ser;
 static meter_t m_mem, m_dsk, m_bat;
@@ -84,6 +85,10 @@ static meter_t meter(lv_obj_t *p, int x, int y, int w, uint32_t c) {
     m.value = text(p, x + w - 56, y - 3, 56, &font_20, C_TEXT, LV_TEXT_ALIGN_RIGHT, "");
     m.bar = bar(p, x, y + 24, w, 8, c);
     return m;
+}
+static void meter_place(meter_t *m, int x, int w) {
+    m->w = w;
+    lv_obj_set_width(m->label, w - 58); lv_obj_set_x(m->value, x + w - 56); lv_obj_set_width(m->bar, w);
 }
 static void setlimit(meter_t *m, const char *what, int pct, const char *reset, uint32_t c) {
     char b[48];
@@ -216,18 +221,38 @@ static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, ui
 }
 
 // ---- pages ----
+static void show(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+// Shares the page's width between the agents that are on this Mac.
+static void layout_ai(int off) {
+    int n = 0, k = 0;
+    ai_off = off;
+    for (int i = 0; i < AI_COUNT; i++) n += !(off >> i & 1);
+    show(ai_empty, !n);
+    for (int i = 0; i < AI_COUNT; i++) {
+        bool on = !(off >> i & 1);
+        show(col[i].box, on); show(col[i].line, on && k);
+        if (!on) continue;
+        int cell = (800 + n - 1) / n, x = k * cell, w = cell - 41;
+        lv_obj_set_x(col[i].line, x);
+        lv_obj_set_x(col[i].box, x + (k ? 2 : 0)); lv_obj_set_width(col[i].box, cell - 3);
+        lv_obj_set_width(col[i].name, cell - 141); lv_obj_set_width(col[i].status, cell - 141); lv_obj_set_width(col[i].model, cell - 141);
+        lv_obj_set_x(col[i].ctxsub, w - 94); lv_obj_set_width(col[i].ctxbar, w);
+        meter_place(&col[i].h5, 20, w); meter_place(&col[i].wk, 20, w);
+        k++;
+    }
+}
 static void build_ai(lv_obj_t *p) {
     for (int i = 0; i < AI_COUNT; i++) {
         int x = i * 267, w = 226;
-        lv_obj_t *c = box(p, x + (i ? 2 : 0), 0, 264, 306);
+        lv_obj_t *c = col[i].box = box(p, x + (i ? 2 : 0), 0, 264, 306);
         lv_obj_set_style_bg_color(c, H(0x1D2126), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(c, 255, LV_STATE_PRESSED);
         lv_obj_set_style_radius(c, 10, 0);
         lv_obj_add_event_cb(c, on_col, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        if (i) fill(p, x, 10, 1, 286, C_LINE, 0);
+        col[i].line = fill(p, x, 10, 1, 286, C_LINE, 0);
         avatar_create(&col[i].av, c, i, 4, C_BG);
         lv_obj_set_pos(col[i].av.canvas, 12, 4);
-        text(c, 134, 12, 126, &font_28, ACC[i], LV_TEXT_ALIGN_LEFT, NAME[i]);
+        col[i].name = text(c, 134, 12, 126, &font_28, ACC[i], LV_TEXT_ALIGN_LEFT, NAME[i]);
         col[i].status = text(c, 134, 47, 126, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
         col[i].model = text(c, 134, 74, 126, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
         col[i].ctx = text(c, 20, 116, 124, &font_44, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
@@ -237,6 +262,9 @@ static void build_ai(lv_obj_t *p) {
         col[i].h5 = meter(c, 20, 200, w, ACC[i]);
         col[i].wk = meter(c, 20, 250, w, ACC[i]);
     }
+    ai_empty = text(p, 20, 130, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "No AI agents found on this Mac\nInstall Claude, Codex or Antigravity and it appears here");
+    lv_obj_set_height(ai_empty, 60);
+    layout_ai(0);
     static const char *L[5] = {"CPU", "Memory", "Disk", "Battery", "Download"};
     fill(p, 20, 308, 760, 1, C_LINE, 0);
     for (int i = 0; i < 5; i++) {
@@ -323,7 +351,7 @@ static void build_controls(lv_obj_t *p) {
 static void animate(lv_timer_t *t) {
     (void)t;
     if (!lv_obj_has_flag(page[0], LV_OBJ_FLAG_HIDDEN)) {
-        for (int i = 0; i < AI_COUNT; i++) avatar_draw(&col[i].av);
+        for (int i = 0; i < AI_COUNT; i++) if (!(ai_off >> i & 1)) avatar_draw(&col[i].av);
     } else if (!lv_obj_has_flag(page[1], LV_OBJ_FLAG_HIDDEN)) {
         for (int i = 0; i < S.n_ses && i < MAX_SES; i++) {
             if (row[i].av.mood == MOOD_WORKING || row[i].av.mood == MOOD_WAITING) avatar_draw(&row[i].av);
@@ -351,6 +379,9 @@ void ui_update(const state_t *s) {
     char b[96];
     S = *s; have = true; ui_link(true);
     set(l_time, s->time); set(l_date, s->date);
+    int off = 0;
+    for (int i = 0; i < AI_COUNT; i++) off |= (s->ai[i].off ? 1 : 0) << i;
+    if (off != ai_off) layout_ai(off);
     for (int i = 0; i < AI_COUNT; i++) {
         const ai_t *a = &s->ai[i];
         col[i].av.mood = a->mood; col[i].av.low = a->h5 >= 85 || a->wk >= 85;

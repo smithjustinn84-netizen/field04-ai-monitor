@@ -29,6 +29,20 @@ Run the same line again to update. Your `config.json` is kept.
 
 **Prefer to download it yourself?** Get [FIELD-04-Installer.zip](https://github.com/smithjustinn84-netizen/field04-ai-monitor/releases/latest/download/FIELD-04-Installer.zip), unpack it and follow "Read me first.txt".
 
+### Which AI agents it shows
+
+You don't need all three. The screen shows only the agents on this Mac, and gives them the whole width. If you install another one later, it appears by itself.
+
+| | Shown when the Mac has |
+| --- | --- |
+| Claude | the Claude app or the `claude` command |
+| Codex | the `codex` command, or a ChatGPT or Codex app that includes it |
+| Gemini | the Antigravity app or the `agy` command. Google's separate Gemini app doesn't count |
+
+An agent with chats from the last two days is shown too, wherever it's installed.
+
+Boards with firmware older than 1.2 keep three columns and say "Not installed" instead. To get the new layout, [update the firmware](#set-up-the-board).
+
 ### AI usage limits
 
 Context and recent chats show up by themselves. For the usage limits, the Mac needs:
@@ -39,7 +53,7 @@ Context and recent chats show up by themselves. For the usage limits, the Mac ne
 | Gemini | the `agy` command (Antigravity), signed in |
 | Codex | nothing extra; the numbers update when you use Codex |
 
-If you install `claude` or `agy` later, run the install line again.
+If you install `claude` or `agy` later and its limits don't appear within a few minutes, run the install line again.
 
 ### Uninstall
 

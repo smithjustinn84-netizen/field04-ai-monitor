@@ -8,7 +8,7 @@
 #include <esp_lcd_panel_rgb.h>
 #include "ui.h"
 
-#define FW "field04-ai 1.1"
+#define FW "field04-ai 1.2"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -102,7 +102,7 @@ static void apply(JsonDocument &j) {
     for (int i = 0; i < AI_COUNT; i++) {
         JsonVariantConst a = j["ai"][i]; ai_t &o = s.ai[i];
         o.mood = a["m"] | 0; o.ctx_k = a["c"] | -1; o.win_k = a["w"] | -1; o.h5 = a["h5"] | -1; o.wk = a["wk"] | -1;
-        str(o.status, a["s"]); str(o.model, a["md"]); str(o.h5r, a["h5r"]); str(o.wkr, a["wkr"]); str(o.note, a["n"]);
+        str(o.status, a["s"]); str(o.model, a["md"]); str(o.h5r, a["h5r"]); str(o.wkr, a["wkr"]); str(o.note, a["n"]); o.off = a["off"] | 0;
     }
     s.n_ses = 0;
     for (JsonVariantConst r : j["ses"].as<JsonArrayConst>()) {
