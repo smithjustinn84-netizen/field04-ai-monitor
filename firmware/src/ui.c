@@ -30,6 +30,7 @@ typedef struct { lv_obj_t *label, *value, *bar; int w; } meter_t;
 static struct { avatar_t av; lv_obj_t *box, *line, *name, *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
 static struct { lv_obj_t *row, *title, *sub, *bar, *pct, *st; avatar_t av; } row[MAX_SES];
 static lv_obj_t *ses_empty, *ai_empty, *strip[5];
+static struct { lv_obj_t *box, *what, *title; avatar_t av; int id, closed; } al;
 static int ai_off;  // one bit for each agent that is hidden
 static lv_obj_t *m_cpu, *chart, *m_top[MAX_TOP], *m_topv[MAX_TOP], *m_net;
 static lv_chart_series_t *ser;
@@ -220,6 +221,38 @@ static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, ui
     lv_obj_set_style_bg_color(b, H(on ? c : C_BTN), 0);
 }
 
+// ---- alert ----
+static void show(lv_obj_t *o, bool on);
+static void on_alert(lv_event_t *e) {   // tapping it opens the app, OK only closes it
+    char b[64];
+    snprintf(b, sizeof b, "{\"cmd\":\"seen\",\"id\":%d,\"open\":%d}", al.id, (int)(intptr_t)lv_event_get_user_data(e)); tx(b);
+    al.closed = al.id; show(al.box, false);
+}
+static void build_alert(lv_obj_t *p) {
+    al.box = button(p, 10, 6, 780, 84, "", &font_16, on_alert, (void *)1);
+    lv_obj_set_style_bg_color(al.box, H(0x262B32), 0); lv_obj_set_style_radius(al.box, 12, 0);
+    lv_obj_set_style_border_width(al.box, 2, 0);
+    avatar_create(&al.av, al.box, AI_CLAUDE, 2, 0x262B32);
+    lv_obj_set_pos(al.av.canvas, 18, 14);
+    al.what = text(al.box, 92, 10, 560, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    al.title = text(al.box, 92, 46, 560, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    button(al.box, 664, 12, 100, 56, "OK", &font_20, on_alert, (void *)0);
+    show(al.box, false);
+}
+static void update_alert(const state_t *s) {
+    bool on = s->al_id && s->al_id != al.closed;
+    if (on && s->al_id != al.id) {
+        char b[48];
+        uint32_t c = s->al_ask ? 0xFFD166 : ACC[s->al_ai];
+        snprintf(b, sizeof b, s->al_ask ? "%s needs your answer" : "%s finished", NAME[s->al_ai]);
+        set(al.what, b); tint(al.what, c); set(al.title, s->al_title);
+        lv_obj_set_style_border_color(al.box, H(c), 0);
+        al.av.who = s->al_ai; al.av.mood = s->al_ask ? MOOD_WAITING : MOOD_IDLE; al.av.frame = 7; avatar_draw(&al.av);
+    }
+    if (s->al_id) al.id = s->al_id; else al.closed = 0;   // the numbers start again when the bridge restarts
+    show(al.box, on);
+}
+
 // ---- pages ----
 static void show(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 // Shares the page's width between the agents that are on this Mac.
@@ -350,6 +383,7 @@ static void build_controls(lv_obj_t *p) {
 
 static void animate(lv_timer_t *t) {
     (void)t;
+    if (!lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) avatar_draw(&al.av);
     if (!lv_obj_has_flag(page[0], LV_OBJ_FLAG_HIDDEN)) {
         for (int i = 0; i < AI_COUNT; i++) if (!(ai_off >> i & 1)) avatar_draw(&col[i].av);
     } else if (!lv_obj_has_flag(page[1], LV_OBJ_FLAG_HIDDEN)) {
@@ -373,6 +407,7 @@ void ui_updating(void) {
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
+    if (!on) show(al.box, false);
     set(l_link, on ? "" : have ? "No data from the Mac" : "Waiting for the Mac bridge");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
     if (!on) for (int i = 0; i < AI_COUNT; i++) col[i].av.mood = MOOD_ASLEEP;
@@ -456,6 +491,7 @@ void ui_update(const state_t *s) {
         toggle(b_caf, s->caf, "Awake: on", "Keep awake", 0x1F4A3C);
         set(lv_obj_get_child(c_play, 0), s->mp ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     }
+    update_alert(s);
     set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
     update_hdr();
     update_ai_dot();
@@ -485,6 +521,7 @@ void ui_init(void (*send_line)(const char *)) {
     for (int i = 0; i < 4; i++) { tabs[i] = button(sc, 20 + i * 192, 424, 184, 48, TAB[i], &font_20, on_tab, (void *)(intptr_t)i); }
     ai_dot = fill(tabs[0], 110, 20, 8, 8, 0xFFD166, 4);
     lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
+    build_alert(sc);
     toast = fill(sc, 200, 356, 400, 52, 0x262B32, 10);
     lv_obj_set_style_border_width(toast, 2, 0);
     lv_obj_t *l = text(toast, 10, 12, 376, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "");

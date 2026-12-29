@@ -85,6 +85,28 @@ An agent with chats from the last two days is shown too, wherever it's installed
 
 Boards with firmware older than 1.2 keep three columns and say "Not installed" instead. To get the new layout, [update the firmware](#1-set-up-the-board).
 
+### Alerts
+
+A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to open the app, or tap **OK** to close it. "Finished" goes away after 15 seconds. "Needs your answer" stays until you answer.
+
+| | Finished | Needs your answer |
+| --- | --- | --- |
+| Claude Code | yes | questions and plans to approve |
+| Codex | yes | no, it doesn't record this |
+| Gemini | yes | no, it doesn't record this |
+
+There's no alert when an agent waits for permission to run a command, because none of them record that. A banner doesn't wake a screen you turned off with **Sleep**.
+
+These settings go in `config.json`, and changes apply straight away:
+
+| Setting | Normally | |
+| --- | --- | --- |
+| `"alert_finished"` | `true` | |
+| `"alert_needs_input"` | `true` | |
+| `"alert_after_seconds"` | `20` | shorter tasks finish without an alert |
+
+Boards with firmware older than 1.4 show a short message at the bottom instead.
+
 ### AI usage limits
 
 Context and recent chats show up by themselves. For the usage limits, the Mac needs:
@@ -132,7 +154,7 @@ The bridge reads usage and chat titles from files that Claude Code, Codex and An
 
 - `field04_bridge.py`: the Mac program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
-- `tests/run.sh`: tests board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
+- `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
 - `firmware/sim/preview.sh OUT`: draws every page on the Mac, without the board. Run `pio run` in `firmware/` once first, to download LVGL.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).
