@@ -137,7 +137,7 @@ Commit and push your changes, then run this with the new version number:
 installer/release.sh v1.0.2
 ```
 
-It builds the Mac installer and merged `field04-firmware.bin`, publishes both to a GitHub release, and starts the GitHub Actions run that updates the WebSerial flasher page. The page always offers the latest release, not unreleased changes on `main`.
+It builds the Mac installer, takes `field04-firmware.bin` from GitHub's own build of the same commit (waiting for it if needed), publishes both to a GitHub release, and starts the GitHub Actions run that updates the WebSerial flasher page. The page always offers the latest release, not unreleased changes on `main`.
 
 ## License
 

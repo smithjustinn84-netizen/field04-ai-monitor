@@ -1,23 +1,31 @@
 #!/bin/bash
-# Builds the Mac installer and pre-built ESP32-S3 factory binary, and publishes a GitHub release.
+# Builds the Mac installer and publishes it as a GitHub release, with the firmware GitHub built from the same commit.
+# A firmware built on your own Mac has your user name inside it, in file paths, so that one isn't published.
 # Usage: installer/release.sh v1.0.2
-# Needs gh (signed in), PlatformIO (pio), and everything committed and pushed to main.
+# Needs gh (signed in) and everything committed and pushed to main.
 set -eu
 version=${1:?Give a version, such as v1.0.2}
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.local/bin:$PATH"
 [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first." >&2; exit 1; }
 git fetch -q origin
 [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "Push to main first." >&2; exit 1; }
+commit=$(git rev-parse HEAD)
+runs() { gh run list --workflow release-firmware.yml --branch main --commit "$commit" --json databaseId,status,conclusion --jq "$1"; }
+run=$(runs 'map(select(.conclusion == "success"))[0].databaseId // empty')
+if [ -z "$run" ]; then
+  run=$(runs 'map(select(.status != "completed"))[0].databaseId // empty')
+  [ -n "$run" ] || { echo "GitHub has no good firmware build of this commit. Run: gh workflow run release-firmware.yml --ref main" >&2; exit 1; }
+  echo "Waiting for GitHub to finish building the firmware..."
+  gh run watch "$run" --exit-status >/dev/null || { echo "GitHub's firmware build failed: gh run view $run" >&2; exit 1; }
+fi
 installer/build.sh
-pio run -d firmware
-factory="firmware/.pio/build/field04/firmware.factory.bin"
-[ -f "$factory" ] || { echo "Merged factory binary not found at $factory" >&2; exit 1; }
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 cat "installer/FIELD-04 Installer.zip" >"$work/FIELD-04-Installer.zip"   # no spaces, so the link stays the same
-cat "$factory" >"$work/field04-firmware.bin"
+gh run download "$run" --name field04-firmware --dir "$work"
+mv "$work/firmware.factory.bin" "$work/field04-firmware.bin"
+if grep -aq '/Users/' "$work/field04-firmware.bin"; then echo "Stopped: a personal path is in the firmware." >&2; exit 1; fi
 gh release create "$version" "$work/FIELD-04-Installer.zip" "$work/field04-firmware.bin" \
-  --target "$(git rev-parse HEAD)" --title "FIELD-04 $version" --latest \
+  --target "$commit" --title "FIELD-04 $version" --latest \
   --notes '1. **Flash the board** (one-click in Chrome/Edge at https://smithjustinn84-netizen.github.io/field04-ai-monitor/ or via `firmware/flash.sh --release`).
 
 2. **Install or update the Mac bridge**: open Terminal, paste this line and press Return.
