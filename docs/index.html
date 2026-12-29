@@ -140,6 +140,12 @@
       color: var(--muted);
     }
 
+    .card p.warning {
+      color: var(--text);
+      border-left: 3px solid var(--accent);
+      padding-left: 12px;
+    }
+
     pre {
       margin: 10px 0 0;
       padding: 12px 14px;
@@ -188,6 +194,7 @@
     <section class="card" aria-labelledby="step-1">
       <h2 id="step-1">1. Flash the board</h2>
       <p>Plug your Waveshare ESP32-S3-Touch-LCD-4.3B into your Mac with a data USB-C cable, then click <strong>Connect &amp; Flash</strong> and select the USB JTAG/Serial port (<code>usbmodem…</code>).</p>
+      <p class="warning"><strong>This erases everything on the board</strong>, including the software it came with and any saved Wi-Fi settings, and it doesn't ask first. To be able to go back, <a href="https://github.com/smithjustinn84-netizen/field04-ai-monitor#option-b-from-terminal-firmwareflashsh">save a backup from Terminal</a> before you flash.</p>
       <div class="flash-row">
         <esp-web-install-button manifest="./manifest.json">
           <button slot="activate" type="button">Connect &amp; Flash FIELD-04</button>
@@ -196,10 +203,10 @@
       </div>
       <details>
         <summary>Already installed the Mac bridge?</summary>
-        <p class="note">Pause the bridge first so the browser can access the USB port, then restart it afterwards:</p>
-        <pre role="region" aria-label="Pause and restart commands" tabindex="0"><code>field04 stop
-# flash here, then:
-field04 start</code></pre>
+        <p class="note">Pause the bridge first so the browser can access the USB port:</p>
+        <pre role="region" aria-label="Pause command" tabindex="0"><code>~/.local/bin/field04 stop</code></pre>
+        <p class="note">After flashing:</p>
+        <pre role="region" aria-label="Restart command" tabindex="0"><code>~/.local/bin/field04 start</code></pre>
       </details>
     </section>
 
@@ -211,9 +218,9 @@ field04 start</code></pre>
 
     <section class="card" aria-labelledby="step-3">
       <h2 id="step-3">3. Optional: enable Gemini (Antigravity) usage limits</h2>
-      <p>Context and sessions appear automatically. To show live 5-hour and weekly Gemini limits, install the <code>agy</code> CLI and restart the bridge:</p>
+      <p>Context and sessions appear automatically. To show live 5-hour and weekly Gemini limits, install the <code>agy</code> CLI, run <code>agy</code> once to sign in, and restart the bridge:</p>
       <pre role="region" aria-label="Antigravity CLI install command" tabindex="0"><code>curl -fsSL https://antigravity.google/cli/install.sh | bash
-field04 restart</code></pre>
+~/.local/bin/field04 restart</code></pre>
     </section>
   </main>
 

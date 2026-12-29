@@ -95,9 +95,9 @@ build_runtime() {
 
 # Writes the login item, and reports which AI agents it can find.
 write_plist() {
-  "$RT/venv/bin/python" -I -B - "$DEST" "$RT" "$LABEL" "$LOG" "$STAGE/job.plist" "$STAGE/app/field04_bridge.py" <<'PY'
+  "$RT/venv/bin/python" -I -B - "$DEST" "$RT" "$LABEL" "$LOG" "$STAGE/job.plist" "$STAGE/app/field04_bridge.py" "$STAGE/on_path" <<'PY'
 import importlib.util, os, plistlib, pwd, re, shutil, subprocess, sys, tempfile
-dest, rt, label, log, out, bridge = sys.argv[1:]
+dest, rt, label, log, out, bridge, on_path = sys.argv[1:]
 home = os.path.expanduser("~")
 
 def login_path():
@@ -117,7 +117,10 @@ def login_path():
         m = re.findall(r"^@@PATH=(.*)$", f.read(), re.M)
     return [d for d in m[-1].split(":") if d.startswith("/")] if m else []
 
-found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(login_path())) for t in ("claude", "codex", "agy", "node")) if p]
+shell_path = login_path()
+if f"{home}/.local/bin" in (d.rstrip("/") for d in shell_path):
+    open(on_path, "w").close()   # so "field04" works by name in Terminal
+found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(shell_path)) for t in ("claude", "codex", "agy", "node")) if p]
 std = [f"{home}/.local/bin", f"{home}/.claude/local", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 path = ":".join(dict.fromkeys(found + std))
 with open(out, "wb") as f:
@@ -248,6 +251,15 @@ main() {
   [ -n "$KEPT" ] && say "  Your existing config.json was kept"
   if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK" 2>/dev/null)" = "$DEST/field04" ]; then
     say "  Helper command: field04 status | logs | restart | print | flash"
+    if [ ! -f "$STAGE/on_path" ]; then
+      say "  Terminal can't find field04 by name yet. To fix that, paste this line, then open a new window:"
+      case "${SHELL:-}" in
+        */bash) say "    echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.bash_profile" ;;
+        */fish) say "    fish_add_path ~/.local/bin" ;;
+        *)      say "    echo 'export PATH=\"\$HOME/.local/bin:\$PATH\"' >> ~/.zshrc" ;;
+      esac
+      say "  Until then, use ~/.local/bin/field04 instead"
+    fi
   fi
   say ""; say "To remove it later, run 'field04 uninstall' or open \"Uninstall FIELD-04.command\" in:"; say "  $DEST"
 }

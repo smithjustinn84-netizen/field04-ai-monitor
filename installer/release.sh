@@ -27,3 +27,6 @@ curl -fsSL https://raw.githubusercontent.com/smithjustinn84-netizen/field04-ai-m
 ```
 
 Or download `FIELD-04-Installer.zip` below and follow "Read me first.txt" inside it.'
+gh workflow run release-firmware.yml --ref main ||
+  { echo "Published, but the web flasher page wasn't updated. Run: gh workflow run release-firmware.yml --ref main" >&2; exit 1; }
+echo "Published $version. The web flasher page updates in a few minutes."
