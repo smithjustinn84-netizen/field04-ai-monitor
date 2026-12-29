@@ -1,0 +1,89 @@
+name: Build Firmware & Web Flasher
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check installer package scripts
+        run: |
+          for f in installer/field04 installer/"Install FIELD-04.command" installer/"Uninstall FIELD-04.command" firmware/flash.sh install.sh; do
+            bash -n "$f"
+          done
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            firmware/.pio
+          key: pio-${{ runner.os }}-${{ hashFiles('firmware/platformio.ini', 'firmware/include/lv_conf.h') }}
+
+      - name: Install PlatformIO
+        run: pip install --quiet platformio
+
+      - name: Build ESP32-S3 firmware
+        run: pio run -d firmware
+
+      - name: Stage WebSerial flasher site
+        run: |
+          mkdir -p _site
+          cp docs/index.html docs/manifest.json _site/
+          cp firmware/.pio/build/field04/firmware.factory.bin _site/field04-firmware.bin
+          VERSION="${GITHUB_REF_NAME#v}"
+          sed -i "s/__VERSION__/${VERSION}/g" _site/manifest.json
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: field04-firmware
+          path: firmware/.pio/build/field04/firmware.factory.bin
+
+      - name: Upload firmware to GitHub Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" _site/field04-firmware.bin --clobber
+          fi
+
+      - name: Upload Pages artifact
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy-pages:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy WebSerial flasher to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

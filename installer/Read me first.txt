@@ -23,20 +23,30 @@ Boards with firmware older than 1.2 say "Not installed" instead.
 AI USAGE LIMITS
 Context and recent chats show up by themselves. For usage limits, this Mac needs:
   Claude   the "claude" command (Claude Code), signed in
-  Gemini   the "agy" command (Antigravity), signed in
+  Gemini   the "agy" command (Antigravity), signed in:
+             curl -fsSL https://antigravity.google/cli/install.sh | bash
   Codex    nothing extra; the numbers update when you use Codex
-If you install claude or agy later and the limits don't appear, run the
-installer again.
+If you install claude or agy later, sign in and run: field04 restart
+
+HELPER COMMAND
+The installer adds "field04" to ~/.local/bin/field04:
+  field04 status      check bridge status, USB board, and recent log lines
+  field04 logs -f     follow ~/Library/Logs/field04-bridge.log live
+  field04 restart     restart the bridge
+  field04 print       print the live JSON payload
+  field04 flash       pause bridge, flash latest release firmware, and restart
+  field04 uninstall   remove FIELD-04 from this Mac
 
 UPDATE
 Run a newer installer the same way. Your config.json is kept.
 
 REMOVE
-Open "Uninstall FIELD-04.command" in this folder:
+Run "field04 uninstall", or open "Uninstall FIELD-04.command" in this folder:
   ~/Library/Application Support/FIELD-04
 (In Finder: Go menu > Go to Folder, then paste that line.)
 
 GOOD TO KNOW
 - macOS may say a background item was added, probably named "python". That is
   the bridge. Leave it switched on in System Settings > Login Items.
-- If something isn't working, look at ~/Library/Logs/field04-bridge.log
+- If something isn't working, run "field04 status" or look at:
+  ~/Library/Logs/field04-bridge.log

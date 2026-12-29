@@ -138,8 +138,12 @@ for i, name in enumerate(b.NAMES):
         print("  Codex: found")
     elif b.tool(cmd):
         print(f"  {name}: found. For its usage limits, sign in to the '{cmd}' command if you haven't")
+    elif cmd == "agy":
+        print("  Gemini: found, but its usage limits need the 'agy' command:")
+        print("    curl -fsSL https://antigravity.google/cli/install.sh | bash")
+        print("    Then sign in with 'agy' and run: field04 restart")
     else:
-        print(f"  {name}: found, but its usage limits need the '{cmd}' command. Install it and sign in, then run this installer again")
+        print(f"  {name}: found, but its usage limits need the '{cmd}' command. Install it, sign in, then run: field04 restart")
 if missing:
     print(f"  Not on this Mac: {', '.join(missing)}. The screen leaves out what isn't installed, and adds it if you install it later")
 PY
@@ -158,7 +162,7 @@ main() {
   say "FIELD-04 installer"; say ""
   [ "$(uname -s)" = Darwin ] || fail "this only works on a Mac."
   [ "$(id -u)" != 0 ] || fail "run it as yourself, without sudo."
-  for f in "$SRC/field04_bridge.py" "$SRC/config.json" "$SRC/requirements.txt" "$HERE/Uninstall FIELD-04.command"; do
+  for f in "$SRC/field04_bridge.py" "$SRC/config.json" "$SRC/requirements.txt" "$SRC/field04" "$HERE/Uninstall FIELD-04.command"; do
     cat "$f" >/dev/null 2>&1 || fail "couldn't read \"$(basename "$f")\"." \
       "Keep everything in the FIELD-04 Installer folder together. If macOS asked whether Terminal may" \
       "use this folder, allow it, or move the folder to your home folder and try again."
@@ -188,6 +192,7 @@ main() {
   # cat, not cp, so the copies don't carry the "came from another computer" mark
   cat "$SRC/field04_bridge.py" >"$STAGE/app/field04_bridge.py"
   cat "$SRC/config.json" >"$STAGE/app/config.json"
+  cat "$SRC/field04" >"$STAGE/field04"; chmod 755 "$STAGE/field04"
   cat "$HERE/Uninstall FIELD-04.command" >"$STAGE/uninstall"; chmod 755 "$STAGE/uninstall"
 
   # Reuse the Python that's already installed when it's the right one and still works.
@@ -228,6 +233,12 @@ main() {
     fail "the bridge didn't start." "$WHY"
   fi
   mv "$STAGE/uninstall" "$DEST/Uninstall FIELD-04.command"
+  mv "$STAGE/field04" "$DEST/field04"
+  CLI_LINK="$HOME/.local/bin/field04"
+  mkdir -p "$HOME/.local/bin" 2>/dev/null || true
+  if [ ! -e "$CLI_LINK" ] || [ "$(readlink "$CLI_LINK" 2>/dev/null)" = "$DEST/field04" ]; then
+    ln -sf "$DEST/field04" "$CLI_LINK" 2>/dev/null || true
+  fi
   for d in "$DEST"/runtime-*; do [ "$d" = "$RT" ] || rm -rf "$d"; done
 
   say ""; say "FIELD-04 is installed and starts by itself when you log in."
@@ -235,7 +246,10 @@ main() {
   else say "  Board: not plugged in yet. Connect it by USB and it starts by itself"; fi
   say "$TOOLS"
   [ -n "$KEPT" ] && say "  Your existing config.json was kept"
-  say ""; say "To remove it later, open \"Uninstall FIELD-04.command\" in:"; say "  $DEST"
+  if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK" 2>/dev/null)" = "$DEST/field04" ]; then
+    say "  Helper command: field04 status | logs | restart | print | flash"
+  fi
+  say ""; say "To remove it later, run 'field04 uninstall' or open \"Uninstall FIELD-04.command\" in:"; say "  $DEST"
 }
 
 main "$@"; exit

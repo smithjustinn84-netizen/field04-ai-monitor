@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>FIELD-04 AI Monitor — Board Flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --bg-light: #f4f4f1;
+      --bg-dark: #111214;
+      --surface-light: #ffffff;
+      --surface-dark: #1a1c20;
+      --border-light: #d7d9df;
+      --border-dark: #2f333c;
+      --text-light: #16181c;
+      --text-dark: #eceae4;
+      --muted-light: #5a606c;
+      --muted-dark: #9399a6;
+      --accent-light: #d94800;
+      --accent-dark: #ff5500;
+      --code-bg-light: #ebedf0;
+      --code-bg-dark: #121417;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --code-bg: var(--code-bg-light);
+
+      color-scheme: light dark;
+      accent-color: var(--accent);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --code-bg: var(--code-bg-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --code-bg: light-dark(var(--code-bg-light), var(--code-bg-dark));
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+
+    header, main, footer {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    header {
+      padding-top: 40px;
+      padding-bottom: 16px;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      border: 1px solid var(--accent);
+      border-radius: 999px;
+      padding: 2px 10px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+    }
+
+    .lead {
+      margin: 0;
+      color: var(--muted);
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 22px;
+      margin: 18px 0;
+    }
+
+    .card h2 {
+      margin: 0 0 10px;
+      font-size: 1.15rem;
+    }
+
+    .card p {
+      margin: 0 0 14px;
+      color: var(--muted);
+    }
+
+    esp-web-install-button {
+      --esp-tools-button-color: var(--accent);
+      --esp-tools-button-text-color: #ffffff;
+    }
+
+    .flash-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      margin-top: 10px;
+    }
+
+    .note {
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+
+    pre {
+      margin: 10px 0 0;
+      padding: 12px 14px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.875rem;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    details {
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      margin-top: 12px;
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    a {
+      color: var(--accent);
+    }
+
+    footer {
+      padding-top: 12px;
+      padding-bottom: 44px;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="badge">Waveshare ESP32-S3-Touch-LCD-4.3B</span>
+    <h1>FIELD-04 AI Monitor</h1>
+    <p class="lead">Flash your desk screen directly from Chrome or Edge — no compiler or PlatformIO install required.</p>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="step-1">
+      <h2 id="step-1">1. Flash the board</h2>
+      <p>Plug your Waveshare ESP32-S3-Touch-LCD-4.3B into your Mac with a data USB-C cable, then click <strong>Connect &amp; Flash</strong> and select the USB JTAG/Serial port (<code>usbmodem…</code>).</p>
+      <div class="flash-row">
+        <esp-web-install-button manifest="./manifest.json">
+          <button slot="activate" type="button">Connect &amp; Flash FIELD-04</button>
+          <span slot="unsupported">Open this page in Chrome or Edge on desktop to flash over WebSerial.</span>
+        </esp-web-install-button>
+      </div>
+      <details>
+        <summary>Already installed the Mac bridge?</summary>
+        <p class="note">Pause the bridge first so the browser can access the USB port, then restart it afterwards:</p>
+        <pre role="region" aria-label="Pause and restart commands" tabindex="0"><code>field04 stop
+# flash here, then:
+field04 start</code></pre>
+      </details>
+    </section>
+
+    <section class="card" aria-labelledby="step-2">
+      <h2 id="step-2">2. Install the Mac bridge</h2>
+      <p>Once the board boots to the FIELD-04 screen, paste this line into Terminal on your Mac:</p>
+      <pre role="region" aria-label="Mac installer command" tabindex="0"><code>curl -fsSL https://raw.githubusercontent.com/smithjustinn84-netizen/field04-ai-monitor/main/install.sh | bash</code></pre>
+    </section>
+
+    <section class="card" aria-labelledby="step-3">
+      <h2 id="step-3">3. Optional: enable Gemini (Antigravity) usage limits</h2>
+      <p>Context and sessions appear automatically. To show live 5-hour and weekly Gemini limits, install the <code>agy</code> CLI and restart the bridge:</p>
+      <pre role="region" aria-label="Antigravity CLI install command" tabindex="0"><code>curl -fsSL https://antigravity.google/cli/install.sh | bash
+field04 restart</code></pre>
+    </section>
+  </main>
+
+  <footer>
+    <p><a href="https://github.com/smithjustinn84-netizen/field04-ai-monitor">View source &amp; releases on GitHub</a></p>
+  </footer>
+</body>
+</html>

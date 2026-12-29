@@ -1,0 +1,16 @@
+{
+  "name": "FIELD-04 AI Monitor",
+  "version": "__VERSION__",
+  "new_install_prompt_erase": false,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "./field04-firmware.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

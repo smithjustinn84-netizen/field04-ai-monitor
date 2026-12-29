@@ -1,0 +1,174 @@
+#!/bin/bash
+# Day-to-day helper for the FIELD-04 Mac bridge.
+# Installed to ~/Library/Application Support/FIELD-04/field04 and symlinked into ~/.local/bin/field04.
+
+set -u
+
+LABEL=${FIELD04_LABEL:-local.field04-bridge}
+JOB="gui/$(id -u)/$LABEL"
+DEST="$HOME/Library/Application Support/FIELD-04"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$HOME/Library/Logs/field04-bridge.log"
+RELEASE_FW_URL="https://github.com/smithjustinn84-netizen/field04-ai-monitor/releases/latest/download/field04-firmware.bin"
+
+usage() {
+  cat <<'EOF'
+Usage: field04 <command>
+
+  status              Show bridge status, USB board, and recent log lines
+  start               Start the background bridge
+  stop                Stop the background bridge
+  restart             Restart the background bridge (picks up newly installed CLIs)
+  logs [-f]           Show the bridge log (-f to follow live)
+  print               Print the current JSON payload without touching the board
+  flash [--bin FILE]  Stop the bridge, flash firmware to the board, and restart
+  uninstall           Run the FIELD-04 uninstaller
+EOF
+}
+
+bridge_python() {
+  if [ -f "$PLIST" ]; then
+    /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:0' "$PLIST" 2>/dev/null
+  fi
+}
+
+bridge_path() {
+  if [ -f "$PLIST" ]; then
+    /usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:PATH' "$PLIST" 2>/dev/null
+  fi
+}
+
+stop_bridge() {
+  launchctl print "$JOB" >/dev/null 2>&1 || return 0
+  launchctl bootout "$JOB" 2>/dev/null || true
+  local i=0
+  while launchctl print "$JOB" >/dev/null 2>&1; do
+    [ $i -ge 50 ] && break
+    sleep 0.2; i=$((i + 1))
+  done
+}
+
+start_bridge() {
+  [ -f "$PLIST" ] || { echo "FIELD-04 is not installed ($PLIST missing)." >&2; exit 1; }
+  if launchctl print "$JOB" >/dev/null 2>&1; then
+    launchctl kickstart -k "$JOB"
+  else
+    launchctl bootstrap "gui/$(id -u)" "$PLIST"
+  fi
+}
+
+cmd_status() {
+  if launchctl print "$JOB" >/dev/null 2>&1; then
+    local pid
+    pid=$(launchctl print "$JOB" 2>/dev/null | awk '/pid =/ {print $3; exit}')
+    echo "Bridge: running (${LABEL}, pid ${pid:-?})"
+  else
+    echo "Bridge: stopped (${LABEL})"
+  fi
+
+  local port=""
+  for p in /dev/cu.usbmodem*; do
+    if [ -e "$p" ]; then port=$p; break; fi
+  done
+  if [ -n "$port" ]; then
+    echo "Board:  plugged in ($port)"
+  else
+    echo "Board:  not detected at /dev/cu.usbmodem*"
+  fi
+
+  if [ -f "$LOG" ]; then
+    echo ""
+    echo "Recent log ($LOG):"
+    tail -n 8 "$LOG"
+  fi
+}
+
+cmd_logs() {
+  [ -f "$LOG" ] || { echo "No log file yet at $LOG"; exit 0; }
+  if [ "${1:-}" = "-f" ] || [ "${1:-}" = "--follow" ]; then
+    tail -f "$LOG"
+  else
+    tail -n 40 "$LOG"
+  fi
+}
+
+cmd_print() {
+  local py path
+  py=$(bridge_python)
+  path=$(bridge_path)
+  [ -n "$py" ] && [ -x "$py" ] || { echo "Installed FIELD-04 runtime not found." >&2; exit 1; }
+  PATH="${path:-$PATH}:$HOME/.local/bin" "$py" "$DEST/field04_bridge.py" --print
+}
+
+run_esptool() {
+  if command -v esptool >/dev/null 2>&1; then
+    esptool "$@"
+  elif command -v esptool.py >/dev/null 2>&1; then
+    esptool.py "$@"
+  elif [ -x "$HOME/.platformio/penv/bin/python" ] && [ -f "$HOME/.platformio/packages/tool-esptoolpy/esptool.py" ]; then
+    "$HOME/.platformio/penv/bin/python" "$HOME/.platformio/packages/tool-esptoolpy/esptool.py" "$@"
+  else
+    echo "esptool was not found. Install it (uv tool install esptool) or use the web flasher / PlatformIO." >&2
+    exit 1
+  fi
+}
+
+cmd_flash() {
+  local bin="" port="" tmp="" was_running=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --bin)  bin=${2:?Give a .bin file path}; shift 2 ;;
+      --port) port=${2:?Give a serial device path}; shift 2 ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+
+  if [ -z "$port" ]; then
+    for p in /dev/cu.usbmodem*; do
+      if [ -e "$p" ]; then port=$p; break; fi
+    done
+  fi
+  [ -n "$port" ] && [ -e "$port" ] || { echo "No board found at /dev/cu.usbmodem*." >&2; exit 1; }
+
+  if launchctl print "$JOB" >/dev/null 2>&1; then
+    was_running=1
+    echo "Stopping bridge..."
+    stop_bridge
+    sleep 0.3
+  fi
+
+  cleanup_flash() {
+    [ -n "$tmp" ] && rm -rf "$tmp"
+    if [ -n "$was_running" ] && [ -f "$PLIST" ]; then
+      echo "Restarting bridge..."
+      sleep 0.6
+      launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+    fi
+  }
+  trap cleanup_flash EXIT
+
+  if [ -z "$bin" ]; then
+    tmp=$(mktemp -d)
+    echo "Downloading latest firmware binary..."
+    curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 -o "$tmp/field04-firmware.bin" "$RELEASE_FW_URL" || {
+      echo "Could not download latest firmware release." >&2; exit 1
+    }
+    bin="$tmp/field04-firmware.bin"
+  fi
+
+  echo "Flashing $bin to $port..."
+  run_esptool --chip esp32s3 --port "$port" --baud 921600 write-flash 0x0 "$bin"
+}
+
+case "${1:-status}" in
+  status)    cmd_status ;;
+  start)     start_bridge; echo "Bridge started." ;;
+  stop)      stop_bridge; echo "Bridge stopped." ;;
+  restart)   stop_bridge; sleep 0.3; start_bridge; echo "Bridge restarted." ;;
+  logs)      shift; cmd_logs "${1:-}" ;;
+  print)     cmd_print ;;
+  flash)     shift; cmd_flash "$@" ;;
+  uninstall) exec /bin/bash "$DEST/Uninstall FIELD-04.command" ;;
+  -h|--help|help) usage ;;
+  *) echo "Unknown command: $1" >&2; usage >&2; exit 1 ;;
+esac
