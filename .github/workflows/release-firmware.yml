@@ -20,7 +20,7 @@ jobs:
 
       - name: Check scripts and flasher manifest
         run: |
-          for f in installer/field04 installer/*.sh installer/*.command firmware/flash.sh tests/run.sh install.sh; do
+          for f in installer/field04 installer/*.sh installer/*.command installer/linux/* firmware/flash.sh tests/run.sh install.sh; do
             bash -n "$f"
           done
           python3 -m json.tool docs/manifest.json >/dev/null
@@ -55,9 +55,65 @@ jobs:
           name: field04-firmware
           path: firmware/.pio/build/field04/firmware.factory.bin
 
+  # Installs, runs, breaks and removes the bridge on real Linux and Windows systems. They have no board.
+  linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: field04-firmware, path: fw }
+      - name: Install, update, use and remove
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus PATH=$HOME/.local/bin:$PATH
+          mkdir out && installer/build-pc.sh out fw/firmware.factory.bin && tar -xzf out/FIELD-04-Linux.tar.gz -C out
+          dest=~/.local/share/field04
+          out/FIELD-04/install
+          echo '{"mine": 1}' >"$dest/config.json"
+          out/FIELD-04/install | tee said.txt; grep -q 'config.json was kept' said.txt
+          systemctl --user is-active field04-bridge.service
+          field04 restart; field04 status; field04 print | python3 -c 'import json, sys; assert json.load(sys.stdin)["pc"] == 1'
+          "$dest"/runtime-*/venv/bin/python -B tests/test_pc.py -v
+          echo "if sys.argv[0].endswith('share/field04/field04_bridge.py'): sys.exit('broken on purpose')" >>out/FIELD-04/files/field04_pc.py
+          (out/FIELD-04/install || true) | tee said.txt; grep -q 'previous one was put back' said.txt
+          sleep 3; systemctl --user is-active field04-bridge.service
+          field04 uninstall --yes
+          if [ -e "$dest" ] || systemctl --user is-active field04-bridge.service; then exit 1; fi
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: field04-firmware, path: fw }
+      - name: Build the installer
+        shell: bash
+        run: mkdir out && installer/build-pc.sh out fw/firmware.factory.bin
+      - name: Install, update, use and remove
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check($ok, $what) { if (-not $ok) { throw "Failed: $what" }; Write-Host "ok: $what" }
+          function Install { powershell -NoProfile -ExecutionPolicy Bypass -File w\FIELD-04\install.ps1 | Out-String }
+          Expand-Archive out\FIELD-04-Windows.zip w; $dest = "$env:LOCALAPPDATA\FIELD-04"; $f = "$env:USERPROFILE\.local\bin\field04.cmd"
+          $said = Install; $said; Check ($said -match 'is installed') 'install'
+          Set-Content "$dest\config.json" '{"mine": 1}'
+          $said = Install; $said; Check ($said -match 'config.json was kept') 'update keeps the settings'
+          & $f restart; Start-Sleep 3; $said = & $f status | Out-String; $said; Check ($said -match 'Bridge: running') 'running'
+          Check ((& $f print | Out-String | ConvertFrom-Json).pc -eq 1) 'print'
+          $py = @(Get-Item "$dest\runtime-*\venv\Scripts\python.exe")[0].FullName
+          cmd /c "`"$py`" -B tests\test_pc.py -v 2>&1"; Check ($LASTEXITCODE -eq 0) 'tests'
+          Add-Content w\FIELD-04\files\field04_pc.py "`nif sys.argv[0].endswith(r'Local\FIELD-04\field04_bridge.py'): sys.exit('broken on purpose')"
+          $said = Install; $said; Check ($said -match 'previous one was put back') 'a broken update is undone'
+          Start-Sleep 3; Check ((& $f status | Out-String) -match 'Bridge: running') 'the old one runs again'
+          & $f uninstall --yes; Check (-not (Test-Path $dest)) 'removed'
+          exit 0
+
   deploy-pages:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, linux, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: read

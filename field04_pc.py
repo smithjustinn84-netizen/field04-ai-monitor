@@ -128,6 +128,15 @@ class Linux(Pc):
         super().__init__()
         self.caf = None
 
+    def handle(self, c):
+        # The bridge can start before the desktop does, and then doesn't know which screen to use.
+        if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+            for l in (run("systemctl", "--user", "show-environment") or "").splitlines():
+                k, _, v = l.partition("=")
+                if k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS") and not v.startswith("$'"):
+                    os.environ[k] = v
+        return super().handle(c)
+
     # sound: wpctl comes with PipeWire, pactl with PulseAudio
     def level(self, which):
         if shutil.which("wpctl"):
@@ -374,5 +383,10 @@ class Windows(Pc):
         return "Other windows minimized", True
 
 
+_one = None
+
+
 def computer():
-    return Windows() if WINDOWS else Linux()
+    global _one
+    _one = _one or (Windows() if WINDOWS else Linux())
+    return _one

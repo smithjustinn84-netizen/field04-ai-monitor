@@ -1,6 +1,6 @@
 # FIELD-04 AI monitor
 
-A desk screen for your Mac. It shows how much of your Claude, Codex and Gemini limits you've used, which chats are working or waiting for you, and how your Mac is doing. It also has touch buttons for volume, media, brightness and more.
+A desk screen for your Mac, Linux or Windows computer. It shows how much of your Claude, Codex and Gemini limits you've used, which chats are working or waiting for you, and how your computer is doing. It also has touch buttons for volume, media, brightness and more.
 
 ![The AI page, showing usage for Claude, Codex and Gemini](preview/ai.png)
 
@@ -8,12 +8,12 @@ A desk screen for your Mac. It shows how much of your Claude, Codex and Gemini l
 | --- | --- | --- |
 | ![Recent chats](preview/sessions.png) | ![CPU, memory, disk and network](preview/mac.png) | ![Volume, media and shortcut buttons](preview/controls.png) |
 
-It has two parts: a **board** with a touchscreen, and a small **bridge** program on the Mac that sends it data over USB.
+It has two parts: a **board** with a touchscreen, and a small **bridge** program on the computer that sends it data over USB.
 
 ## What you need
 
 - A [Waveshare ESP32-S3-Touch-LCD-4.3B](https://www.waveshare.com/esp32-s3-touch-lcd-4.3b.htm) board
-- A Mac, and a USB cable that carries data
+- A Mac, Linux or Windows computer, and a USB cable that carries data
 
 ## 1. Set up the board
 
@@ -70,6 +70,32 @@ Updating the Mac also updates the board, over the same USB cable. Its screen goe
 - To turn it off, add `"update_board": false` to `config.json`.
 
 **Prefer to download it yourself?** Get [FIELD-04-Installer.zip](https://github.com/smithjustinn84-netizen/field04-ai-monitor/releases/latest/download/FIELD-04-Installer.zip), unpack it and follow "Read me first.txt".
+
+### Linux and Windows
+
+These are new, and haven't been tried with a real board yet. Set up the board with [Option A](#option-a-one-click-in-the-browser-no-tools-needed) first.
+
+**Linux** uses the same line as the Mac. It needs a system with systemd. Most systems also need your permission before a program can use the board, so run this once: `field04 allow-usb`.
+
+**Windows** 10 or 11: open PowerShell, paste this line and press Enter. It needs no administrator rights.
+
+```powershell
+irm https://raw.githubusercontent.com/smithjustinn84-netizen/field04-ai-monitor/main/install.ps1 | iex
+```
+
+Usage, chats, alerts and night dimming work the same way. The buttons use what the system offers:
+
+| | Linux | Windows |
+| --- | --- | --- |
+| Volume and microphone | yes, with PipeWire or PulseAudio | yes |
+| Play, next, previous | needs `playerctl` | yes |
+| Name of what's playing | needs `playerctl` | no |
+| Brightness, laptops only | yes | yes |
+| Plain paste | needs `wl-clipboard` or `xclip` | yes |
+| Hide others | no | yes, minimizes them |
+| Keep awake, screenshot, lock | yes | yes |
+
+The settings file and log are in `~/.local/share/field04` on Linux and `%LOCALAPPDATA%\FIELD-04` on Windows. `field04 uninstall` removes everything. Agents that run inside WSL aren't seen by the Windows version.
 
 ### Which AI agents it shows
 
@@ -167,7 +193,8 @@ The bridge reads usage and chat titles from files that Claude Code, Codex and An
 
 ## Work on it
 
-- `field04_bridge.py`: the Mac program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
+- `field04_pc.py`: the Linux and Windows versions of the controls. `installer/build-pc.sh OUT` packages both systems' installers.
+- `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
 - `firmware/sim/preview.sh OUT`: draws every page on the Mac, without the board. Run `pio run` in `firmware/` once first, to download LVGL.

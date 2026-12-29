@@ -37,6 +37,7 @@ if not MAC:
 
 VID, PID = 0x303A, 0x1001  # Espressif built-in USB serial
 HOME = os.path.expanduser("~")
+MINE = f"-{os.getuid()}" if sys.platform == "linux" else ""  # everyone on a Linux computer shares one temporary folder
 HERE = os.path.dirname(os.path.abspath(__file__))
 APPS = ["Claude", "ChatGPT", "Antigravity"]  # what each avatar opens
 ALLOWED_APPS = set(APPS)
@@ -400,7 +401,7 @@ class Claude:
         if not exe:
             return
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
-        d = os.path.join(tempfile.gettempdir(), "field04-empty")  # one fixed folder, so Claude Code's records don't pile up
+        d = os.path.join(tempfile.gettempdir(), f"field04-empty{MINE}")  # one fixed folder, so Claude Code's records don't pile up
         os.makedirs(d, exist_ok=True)
         txt = run(exe, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", timeout=60, cwd=d, env=env)
         try:
@@ -1041,7 +1042,7 @@ class Link:
 
 def only_one():
     """Hold a lock for as long as this runs, or stop if another bridge has it."""
-    f = open(os.path.join(tempfile.gettempdir(), "field04-bridge.lock"), "w")
+    f = open(os.path.join(tempfile.gettempdir(), f"field04-bridge{MINE}.lock"), "w")
     try:
         if sys.platform == "win32":
             import msvcrt

@@ -1,0 +1,25 @@
+#!/bin/bash
+# Day-to-day helper for the FIELD-04 bridge on Linux.
+DEST="${XDG_DATA_HOME:-$HOME/.local/share}/field04"; UNIT=field04-bridge.service
+case "${1:-status}" in
+  status)
+    if systemctl --user is-active -q $UNIT; then echo "Bridge: running"; else echo "Bridge: stopped"; fi
+    printf '\nRecent log (%s):\n' "$DEST/bridge.log"; tail -n 8 "$DEST/bridge.log" ;;
+  start | stop | restart) systemctl --user "$1" $UNIT && echo "Done: $1" ;;
+  logs) if [ "${2:-}" = -f ]; then tail -f "$DEST/bridge.log"; else tail -n 40 "$DEST/bridge.log"; fi ;;
+  print)
+    for py in "$DEST"/runtime-*/venv/bin/python; do exec "$py" "$DEST/field04_bridge.py" --print; done ;;
+  allow-usb)
+    echo "This lets whoever is signed in at this computer use ESP32-S3 boards like FIELD-04. It needs your password."
+    sudo tee /etc/udev/rules.d/70-field04.rules >/dev/null <<'R' && sudo udevadm control --reload && sudo udevadm trigger && echo "Done. If the board doesn't connect, unplug it and plug it in again."
+# FIELD-04 board (ESP32-S3). Added by "field04 allow-usb"; delete this file to undo it.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="303a", ATTR{idProduct}=="1001", TAG+="uaccess"
+R
+    ;;
+  flash)
+    echo "Run 'field04 stop', then open this page in Chrome or Edge, then run 'field04 start':"
+    echo "  https://smithjustinn84-netizen.github.io/field04-ai-monitor/" ;;
+  uninstall) shift; exec bash "$DEST/uninstall" "$@" ;;
+  *) echo "Usage: field04 status | start | stop | restart | logs [-f] | print | allow-usb | flash | uninstall"; [ "$1" = help ] ;;
+esac
