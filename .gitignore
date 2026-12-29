@@ -1,0 +1,9 @@
+# The original flash contents can hold saved Wi-Fi settings, and it's the maker's firmware. Never commit it.
+backup/
+*.bin
+.venv/
+__pycache__/
+.pio/
+.DS_Store
+# Built by installer/build.sh and published as a release download
+installer/*.zip

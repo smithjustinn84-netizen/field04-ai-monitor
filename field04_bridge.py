@@ -1,0 +1,865 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["pyserial>=3.5", "psutil>=6", "pyusb>=1.2", "libusb-package>=1.0.26"]
+# ///
+"""FIELD-04 bridge: feeds the desk screen with AI usage and Mac stats, and runs its buttons.
+
+Run:    uv run --script field04_bridge.py
+Data:   uv run --script field04_bridge.py --print      (show what would be sent; no board needed)
+Test:   uv run --script field04_bridge.py --selftest DIR   (check delivery, save pictures of each page)
+Stop:   Ctrl-C
+
+Where the AI numbers come from (all on this Mac; no login tokens are read):
+  Claude  limits: `claude -p "/usage"` (uses no tokens). Context: the last turn in ~/.claude/projects.
+  Codex   limits and context: the last turn in ~/.codex/sessions, so they update when Codex is used.
+  Gemini  limits: `agy usage --json`. Activity: Antigravity's conversation list. Context: each chat's
+          own database. That format is undocumented, so an Antigravity update could make it disappear.
+"""
+import ctypes, fcntl, glob, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import psutil
+import serial
+from serial.tools import list_ports
+
+VID, PID = 0x303A, 0x1001  # Espressif built-in USB serial
+HOME = os.path.expanduser("~")
+HERE = os.path.dirname(os.path.abspath(__file__))
+APPS = ["Claude", "ChatGPT", "Antigravity"]  # what each avatar opens
+ALLOWED_APPS = set(APPS)
+ASLEEP, IDLE, WAITING, WORKING = range(4)
+NONE, UNKNOWN = -1, -2  # "there is no such limit" and "not known right now"
+USAGE_EVERY = 300
+RECENT = 48 * 3600
+
+_CONFIG_PATH = os.path.join(HERE, "config.json")
+_config_mtime = None
+CONFIG = {}
+
+
+def load_config():
+    global _config_mtime, CONFIG
+    try:
+        m = os.path.getmtime(_CONFIG_PATH)
+        if m != _config_mtime:
+            with open(_CONFIG_PATH) as f:
+                CONFIG = json.load(f)
+            _config_mtime = m
+    except (OSError, ValueError):
+        pass
+    return CONFIG
+
+
+load_config()
+
+
+def log(*a):
+    print(datetime.now().strftime("%H:%M:%S"), *a, flush=True)
+
+
+def run(*argv, timeout=5, **kw):
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, **kw).stdout.strip()
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log("command failed:", argv[0], type(e).__name__)
+        return ""
+
+
+def tool(name):
+    p = shutil.which(name) or f"{HOME}/.local/bin/{name}"
+    return p if os.path.exists(p) else None
+
+
+def clean(s, n):
+    """Text the screen's font can draw, within the board's byte limit."""
+    s = re.sub(r"\s+", " ", str(s or ""))
+    s = "".join(c for c in s if " " <= c <= "~" or "\u00c0" <= c <= "\u00ff" or c in "\u2013\u2014\u2018\u2019\u201c\u201d\u2026\u00b7").strip()
+    return s.encode()[:n].decode("utf-8", "ignore")
+
+
+def ago(sec):
+    return "now" if sec < 60 else f"{sec // 60:.0f}m" if sec < 3600 else f"{sec // 3600:.0f}h" if sec < 86400 else f"{sec // 86400:.0f}d"
+
+
+def until(ts):
+    m = max(0, int((ts - time.time()) / 60))
+    return f"{m // 1440}d {m // 60 % 24}h" if m >= 1440 else f"{m // 60}h {m % 60}m" if m >= 60 else f"{m}m"
+
+
+# ---------- Mac controls ----------
+class Brightness:
+    """Built-in display brightness. Does not control external monitors."""
+    def __init__(self):
+        try:
+            self.ds = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+            cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            ids, n = (ctypes.c_uint32 * 16)(), ctypes.c_uint32()
+            cg.CGGetOnlineDisplayList(16, ids, ctypes.byref(n))
+            self.id = next((i for i in ids[: n.value] if cg.CGDisplayIsBuiltin(ctypes.c_uint32(i))), None)
+        except OSError:
+            self.id = None
+
+    def get(self):
+        if self.id is None:
+            return None
+        v = ctypes.c_float()
+        err = self.ds.DisplayServicesGetBrightness(ctypes.c_uint32(self.id), ctypes.byref(v))
+        return None if err else v.value
+
+    def set(self, v):
+        return self.ds.DisplayServicesSetBrightness(
+            ctypes.c_uint32(self.id), ctypes.c_float(min(1.0, max(0.0, v)))) == 0
+
+
+NOW_PLAYING = r'''
+ObjC.import("Foundation");
+function run() {
+  $.NSBundle.bundleWithPath("/System/Library/PrivateFrameworks/MediaRemote.framework/").load;
+  const R = $.NSClassFromString("MRNowPlayingRequest"), item = R.localNowPlayingItem;
+  if (!item || item.isNil()) return "{}";
+  const i = item.nowPlayingInfo, g = k => { const v = i.valueForKey("kMRMediaRemoteNowPlayingInfo" + k); return v.isNil() ? "" : ObjC.unwrap(v); };
+  let app = ""; try { app = ObjC.unwrap(R.localNowPlayingPlayerPath.client.displayName) || ""; } catch (e) {}
+  return JSON.stringify({mt: String(g("Title")), ma: String(g("Artist")), ms: String(app), mp: Number(g("PlaybackRate")) > 0 ? 1 : 0});
+}'''
+
+HIDE_OTHERS = r'''
+ObjC.import("AppKit");
+function run() {
+  const w = $.NSWorkspace.sharedWorkspace, f = w.frontmostApplication.processIdentifier, a = w.runningApplications;
+  for (let i = 0; i < a.count; i++) { const p = a.objectAtIndex(i);
+    if (p.activationPolicy == 0 && p.processIdentifier != f) p.hide; }
+}'''
+
+
+class Mac:
+    def __init__(self):
+        self.bright = Brightness()
+        self.caf = None
+        self.mic_restore = 60
+        try:
+            self.mr = ctypes.CDLL("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote")
+            self.mr.MRMediaRemoteSendCommand.argtypes = [ctypes.c_int, ctypes.c_void_p]
+            self.mr.MRMediaRemoteSendCommand.restype = ctypes.c_bool
+        except OSError:
+            self.mr = None
+
+    def volume(self):
+        m = re.match(r"output volume:([^,]+), input volume:([^,]+),.*output muted:([^,]+)",
+                     run("osascript", "-e", "get volume settings"))
+        if not m:
+            return {}
+        num = lambda s: int(s) if s.isdigit() else 0  # "missing value" on some outputs
+        mic = num(m[2])
+        if mic:
+            self.mic_restore = mic
+        return {"vol": num(m[1]), "mic": mic, "mut": m[3] == "true", "mm": mic == 0}
+
+    def brightness(self):
+        v = self.bright.get()
+        return {"bri": round(v * 100) if v is not None else -1}
+
+    def controls(self):
+        return self.volume() | self.brightness()
+
+    def caffeinated(self):
+        return self.caf is not None and self.caf.poll() is None
+
+    def handle(self, c):
+        """Run one board command. Returns (message, ok) to show on the board, or None."""
+        cmd = c.get("cmd")
+        if cmd in ("vol", "mic"):
+            v = min(100, max(0, int(c["val"])))
+            run("osascript", "-e", f"set volume {'output' if cmd == 'vol' else 'input'} volume {v}")
+            return None
+        if cmd == "mute":
+            run("osascript", "-e", "set volume output muted (not (output muted of (get volume settings)))")
+            return None
+        if cmd == "mic_mute":
+            now = self.volume().get("mic", 0)
+            run("osascript", "-e", f"set volume input volume {0 if now else self.mic_restore}")
+            return None
+        if cmd == "bright":
+            d, b = int(c["delta"]), self.bright.get()
+            if b is None:
+                return "NO BUILT-IN DISPLAY", False
+            step = d / 100 if abs(d) > 1 else d / 16
+            return None if self.bright.set(b + step) else ("BRIGHTNESS FAILED", False)
+        if cmd == "media":
+            code = {"playpause": 2, "next": 4, "prev": 5}.get(c.get("act"))
+            if code is None or not self.mr:
+                return "MEDIA UNAVAILABLE", False
+            return None if self.mr.MRMediaRemoteSendCommand(code, None) else ("NOTHING TO CONTROL", False)
+        if cmd == "app":
+            name = c.get("name")
+            if name not in ALLOWED_APPS:
+                return "APP NOT ALLOWED", False
+            r = subprocess.run(["open", "-a", name], capture_output=True)
+            return (f"Opened {name}", True) if r.returncode == 0 else (f"Cannot open {name}", False)
+        if cmd == "notify":
+            run("osascript", "-e", "on run a", "-e", "display notification (item 2 of a) with title (item 1 of a)",
+                "-e", "end run", "--", str(c.get("title", ""))[:80], str(c.get("msg", ""))[:200])
+            return None
+        if cmd == "sys":
+            return self.system(c.get("act"))
+        log("ignored unknown command:", c)
+        return "UNKNOWN COMMAND", False
+
+    def system(self, act):
+        if act == "screenshot":
+            # Apple's own tool (same as Cmd-Shift-5), so Python needs no Screen Recording permission.
+            ok = subprocess.run(["open", "-a", "/System/Applications/Utilities/Screenshot.app"], capture_output=True).returncode == 0
+            return ("CHOOSE WHAT TO CAPTURE ON THE MAC", True) if ok else ("CANNOT OPEN SCREENSHOT", False)
+        if act == "caffeinate":
+            if self.caffeinated():
+                self.caf.terminate()
+                self.caf.wait(5)
+                return "CAFFEINATE OFF", True
+            self.caf = subprocess.Popen(["caffeinate", "-di", "-w", str(os.getpid())])
+            return "CAFFEINATE ON", True
+        if act == "lock":
+            run("pmset", "displaysleepnow")
+            return "DISPLAY ASLEEP", True
+        if act == "plain_paste":
+            kinds = run("osascript", "-l", "JavaScript", "-e", 'ObjC.import("AppKit"); ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types).join(" ")')
+            if "public.file-url" in kinds:  # copied files also carry their name as text; don't lose the files
+                return "FILES LEFT AS THEY ARE", False
+            utf8 = os.environ | {"LC_CTYPE": "UTF-8"}  # keeps accents and emoji intact
+            text = subprocess.run(["pbpaste"], capture_output=True, env=utf8).stdout
+            if not text:  # an image, say: leave it alone
+                return "NO TEXT ON CLIPBOARD", False
+            subprocess.run(["pbcopy"], input=text, env=utf8)
+            return "CLIPBOARD IS PLAIN TEXT", True
+        if act == "hide_others":
+            run("osascript", "-l", "JavaScript", "-e", HIDE_OTHERS)
+            return "OTHER APPS HIDDEN", True
+        log("ignored unknown action:", act)
+        return "UNKNOWN ACTION", False
+
+
+# ---------- AI usage ----------
+def tail_json(path, size):
+    with open(path, "rb") as f:
+        n = os.path.getsize(path)
+        f.seek(max(0, n - size))
+        lines = f.read().split(b"\n")
+    for l in reversed(lines[1:] if n > size else lines):  # newest first
+        if l.strip():
+            try:
+                yield json.loads(l)
+            except ValueError:
+                pass
+
+
+def recent(pattern):
+    now, out = time.time(), []
+    for p in glob.glob(pattern):
+        try:
+            m = os.path.getmtime(p)
+        except OSError:
+            continue
+        if now - m < RECENT:
+            out.append((m, p))
+    return sorted(out, reverse=True)
+
+
+def stamp(d):
+    """When a record was written. File dates are no good: the apps touch old files."""
+    try:
+        return datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError, AttributeError):
+        return 0
+
+
+def mood_of(working, age, max_quiet=900):
+    """working = the last thing recorded was mid-task. A long silence means it was stopped."""
+    if working and age < max_quiet:
+        return WORKING
+    return WAITING if age < 1800 else IDLE if age < 6 * 3600 else ASLEEP
+
+
+class Claude:
+    def __init__(self):
+        self.cache, self.limits, self.read_at = {}, {}, 0
+
+    @staticmethod
+    def model(m):
+        p = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)", m or "")
+        return f"{p[1].title()} {p[2]}{'.' + p[3] if p[3] else ''}" if p else (m or "")
+
+    def parse(self, path):
+        r, working = {}, None
+        for d in tail_json(path, 1_500_000):
+            t = d.get("type")
+            if d.get("isSidechain"):
+                continue
+            if t in ("user", "assistant") and "at" not in r and stamp(d):
+                r["at"] = stamp(d)
+            if t == "custom-title" and "title" not in r:
+                r["title"] = d.get("customTitle")
+            elif t == "user" and working is None and not d.get("isMeta"):
+                c = (d.get("message") or {}).get("content")
+                txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+                working = not txt.startswith(("[Request interrupted", "<local-command", "<command-name"))
+            elif t == "assistant":
+                m = d.get("message") or {}
+                if working is None:
+                    working = m.get("stop_reason") not in ("end_turn", "stop_sequence", "refusal", "max_tokens")
+                u = m.get("usage")
+                if u and "ctx" not in r and m.get("model") != "<synthetic>":
+                    # A turn can hold several steps whose counts are added up; the last one is the real context size.
+                    u = next((i for i in reversed(u.get("iterations") or []) if i.get("type") == "message"), u)
+                    r["ctx"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+                    r["model"], r["cwd"], r["app"] = m.get("model"), d.get("cwd"), d.get("entrypoint") == "claude-desktop"
+            if "ctx" in r and "title" in r and working is not None:
+                break
+        return r | {"working": bool(working)} if "ctx" in r and "at" in r else None
+
+    def sessions(self):
+        cfg = load_config()
+        out, seen = [], {}
+        for m, p in recent(f"{HOME}/.claude/projects/*/*.jsonl")[:40]:
+            c = self.cache.get(p)
+            if not c or c[0] != m:
+                c = (m, self.parse(p))
+            seen[p] = c
+            if c[1] and time.time() - c[1]["at"] < RECENT:
+                s, m = c[1], c[1]["at"]
+                age = time.time() - m
+                win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
+                name = self.model(s["model"])
+                out.append({"a": 0, "at": m, "m": mood_of(s["working"], age), "ctx": s["ctx"], "win": win, "model": name,
+                            "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
+                            "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
+        self.cache = seen
+        return sorted(out, key=lambda s: -s["at"])
+
+    def poll(self):
+        exe = tool("claude")
+        if not exe:
+            return
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+        d = os.path.join(tempfile.gettempdir(), "field04-empty")  # one fixed folder, so Claude Code's records don't pile up
+        os.makedirs(d, exist_ok=True)
+        txt = run(exe, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config", timeout=60, cwd=d, env=env)
+        try:
+            txt = json.loads(txt)["result"]
+        except (ValueError, KeyError, TypeError):
+            return log("could not read Claude's usage; keeping the last figures")
+        new = {}
+        for key, name in (("h5", "Current session"), ("wk", "Current week (all models)")):
+            m = re.search(re.escape(name) + r":\s*(\d+)% used(.*)", txt)
+            if m:
+                new[key] = (int(m[1]), self.reset(m[2]))
+        if new:
+            self.limits, self.read_at = new, time.time()
+        else:
+            log("Claude's usage text has changed; keeping the last figures")
+
+    @staticmethod
+    def reset(s):
+        m = re.search(r"resets (?:(\w{3}) (\d+)(?:, (\d{4}))? at )?(\d+)(?::(\d+))?(am|pm) \(([^)]+)\)", s)
+        if not m:
+            return None
+        tz = ZoneInfo(m[7]); now = datetime.now(tz)
+        h = int(m[4]) % 12 + (12 if m[6] == "pm" else 0)
+        mon = datetime.strptime(m[1], "%b").month if m[1] else now.month
+        t = datetime(int(m[3] or now.year), mon, int(m[2] or now.day), h, int(m[5] or 0), tzinfo=tz)
+        if t.timestamp() < now.timestamp() - 86400 and not m[3]:
+            t = t.replace(year=now.year + 1)
+        return t.timestamp()
+
+
+class Codex:
+    def __init__(self):
+        self.cache, self.limits, self.read_at = {}, {}, 0
+
+    def parse(self, path):
+        with open(path) as f:
+            meta = (json.loads(f.readline()).get("payload") or {})
+        r = {"sub": not isinstance(meta.get("source"), str), "id": meta.get("id"), "cwd": meta.get("cwd") or "", "working": None}
+        for d in tail_json(path, 3_000_000):
+            p = d.get("payload") or {}
+            if "at" not in r and stamp(d):
+                r["at"] = stamp(d)
+            t = p.get("type") if d.get("type") == "event_msg" else d.get("type")
+            if t in ("task_started", "task_complete", "turn_aborted") and r["working"] is None:
+                r["working"] = t == "task_started"
+            elif t == "turn_context" and "model" not in r:
+                r["model"] = p.get("model")
+            elif t == "token_count":
+                if "ctx" not in r and p.get("info"):
+                    r["ctx"], r["win"] = p["info"]["last_token_usage"]["total_tokens"], p["info"].get("model_context_window") or 0
+                rl = p.get("rate_limits")
+                if "rl" not in r and rl and rl.get("limit_id") in (None, "codex"):
+                    r["rl"] = (stamp(d), rl)
+            if {"ctx", "model", "rl"} <= r.keys() and r["working"] is not None:
+                break
+        return r
+
+    def sessions(self):
+        names = {}
+        try:
+            for l in open(f"{HOME}/.codex/session_index.jsonl"):
+                d = json.loads(l); names[d["id"]] = d["thread_name"]
+        except (OSError, ValueError, KeyError):
+            pass
+        out, seen, best = [], {}, (self.read_at, None)
+        for m, p in recent(f"{HOME}/.codex/sessions/*/*/*/*.jsonl")[:40]:
+            c = self.cache.get(p)
+            if not c or c[0] != m:
+                c = (m, self.parse(p))
+            seen[p], s = c, c[1]
+            if s.get("rl") and s["rl"][0] > best[0]:
+                best = s["rl"]
+            if s["sub"] or "ctx" not in s or time.time() - s.get("at", 0) > RECENT:
+                continue
+            m = s["at"]
+            model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
+            out.append({"a": 1, "at": m, "m": mood_of(s["working"], time.time() - m), "ctx": s["ctx"], "win": s["win"], "model": model,
+                        "t": names.get(s["id"]) or os.path.basename(s["cwd"]) or "Codex chat", "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"})
+        self.cache = seen
+        out.sort(key=lambda s: -s["at"])
+        if best[1]:
+            self.read_at, self.limits = best[0], {"h5": (NONE, None), "wk": (NONE, None)}
+            for w in (best[1].get("primary"), best[1].get("secondary")):
+                if w:
+                    self.limits["h5" if w["window_minutes"] <= 1440 else "wk"] = (round(w["used_percent"]), w.get("resets_at"))
+        return out
+
+
+def proto(b, depth=0):
+    """Walk an undocumented protobuf message, yielding (field path, number or text)."""
+    def varint(i):
+        v = s = 0
+        while True:
+            c = b[i]; i += 1; v |= (c & 127) << s; s += 7
+            if c < 128:
+                return v, i
+    out, i = [], 0
+    while i < len(b):
+        k, i = varint(i)
+        f, w = k >> 3, k & 7
+        if w == 0:
+            v, i = varint(i); out.append(((f,), v))
+        elif w in (1, 5):
+            i += 8 if w == 1 else 4
+        elif w == 2 and f:
+            n, i = varint(i)
+            if i + n > len(b):
+                raise ValueError("not a message")
+            x = b[i:i + n]; i += n
+            out.append(((f,), x))
+            if depth < 3 and n > 1:
+                try:
+                    out += [((f,) + p, v) for p, v in proto(x, depth + 1)]
+                except (ValueError, IndexError):
+                    pass
+        else:
+            raise ValueError("not a message")
+    return out
+
+
+def copy_db(src, dst):
+    for x in ("", "-wal"):
+        if os.path.exists(src + x):
+            shutil.copyfile(src + x, dst + x)
+
+
+class Gemini:
+    def __init__(self):
+        self.rows, self.key, self.limits, self.read_at, self.cache = [], None, {}, 0, {}
+
+    def context(self, cid):
+        """(tokens used, window, model) from a chat's newest step, or (-1, 0, "Antigravity")."""
+        found = [f for f in glob.glob(f"{HOME}/.gemini/antigravity*/conversations/{cid}.db")]
+        if not found:
+            return -1, 0, "Antigravity"
+        f = max(found, key=os.path.getmtime)
+        key = [os.path.getmtime(f + x) for x in ("", "-wal") if os.path.exists(f + x)]
+        if self.cache.get(cid, (None,))[0] != key:
+            res = (-1, 0, "Antigravity")
+            try:
+                with tempfile.TemporaryDirectory() as d:
+                    copy_db(f, f"{d}/c.db")
+                    with sqlite3.connect(f"{d}/c.db") as c:
+                        row = c.execute("select data from gen_metadata order by idx desc limit 1").fetchone()
+                got = {}
+                for path, v in proto(row[0]) if row else []:
+                    got.setdefault(path, v)
+                used, win, name = got.get((1, 9, 10, 1)), got.get((1, 9, 10, 4)), got.get((1, 21), b"")
+                if isinstance(used, int) and isinstance(win, int) and 0 < used <= win and 8000 <= win <= 20_000_000:
+                    res = (used, win, re.sub(r"^Gemini ", "", name.decode("utf-8", "ignore")) or "Antigravity")
+            except (sqlite3.Error, ValueError, IndexError, AttributeError, OSError):
+                pass
+            self.cache[cid] = (key, res)
+        return self.cache[cid][1]
+
+    def sessions(self):
+        dbs = [f"{HOME}/.gemini/{d}/conversation_summaries.db" for d in ("antigravity", "antigravity-cli")]
+        files = [f + x for f in dbs for x in ("", "-wal") if os.path.exists(f + x)]
+        key = [(f, os.path.getmtime(f)) for f in files]
+        if key != self.key:  # read a private copy, so Antigravity's own database is never locked
+            rows = {}
+            with tempfile.TemporaryDirectory() as d:
+                for i, f in enumerate(dbs):
+                    if not os.path.exists(f):
+                        continue
+                    copy_db(f, f"{d}/{i}.db")
+                    try:
+                        with sqlite3.connect(f"{d}/{i}.db") as c:
+                            for r in c.execute("select conversation_id, title, step_count, last_modified_time, status, not_fully_idle from conversation_summaries "
+                                               "where nesting_depth = 0 order by last_modified_time desc limit 8"):
+                                rows[r[0]] = r
+                    except sqlite3.Error as e:
+                        log("could not read the Antigravity list:", e)
+            self.rows, self.key = list(rows.values()), key
+        out = []
+        for cid, title, steps, when, status, busy in self.rows:
+            t = datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", lambda m: m[1].ljust(7, "0"), str(when)).replace(" +", "+"))
+            t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+            if time.time() - t < RECENT:
+                working = str(status).endswith("RUNNING") or str(busy) in ("1", "true")
+                used, win, model = self.context(cid)
+                out.append({"a": 2, "at": t, "m": mood_of(working, time.time() - t), "ctx": used, "win": win, "model": model,
+                            "t": title or "Antigravity chat", "u": f"{model} \u00b7 {steps} steps"})
+        return sorted(out, key=lambda s: -s["at"])
+
+    def poll(self):
+        exe = tool("agy")
+        if not exe:
+            return
+        try:
+            groups = json.loads(run(exe, "usage", "--json", timeout=45, cwd=tempfile.gettempdir()))["command"]["data"]["groups"]
+            new = {}
+            for b in next(g for g in groups if g["name"].startswith("Gemini"))["buckets"]:
+                ts = datetime.fromisoformat(b["reset_time"].replace("Z", "+00:00")).timestamp() if b.get("reset_time") else None
+                new["h5" if b["window"] == "5h" else "wk"] = (round(100 * (1 - b["remaining_fraction"])), ts)
+            self.limits, self.read_at = new, time.time()
+        except (ValueError, KeyError, TypeError, StopIteration):
+            log("could not read Gemini's usage; keeping the last figures")
+
+
+class AI:
+    def __init__(self):
+        self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
+        self.lock = threading.Lock()
+
+    def scan(self):
+        for i, s in enumerate(self.src):
+            try:
+                ss = s.sessions()
+                with self.lock:
+                    self.all[i] = ss
+            except Exception as e:
+                log("could not scan", ("Claude", "Codex", "Gemini")[i], repr(e))
+        return {}
+
+    def poll(self):
+        for s in (self.src[0], self.src[2]):
+            s.poll()
+        return {}
+
+    def limit(self, i, key):
+        s = self.src[i]
+        pct, ts = s.limits.get(key, (UNKNOWN, None))
+        # A reset that has passed, or a poll that has failed for an hour, makes the figure untrue.
+        if pct >= 0 and ((ts and ts < time.time()) or (i != 1 and time.time() - s.read_at > 3600)):
+            return UNKNOWN, ""
+        return pct, until(ts) if ts and pct >= 0 else ""
+
+    def shown_app(self, idx):
+        with self.lock:
+            return APPS[self.shown[idx]["a"]] if 0 <= idx < len(self.shown) else None
+
+    def snapshot(self):
+        with self.lock:
+            all_ss = [list(ss) for ss in self.all]
+        cols = []
+        for i in range(3):
+            ss = all_ss[i]
+            d = {"m": ASLEEP, "s": "No recent chats", "md": "", "c": -1, "w": -1, "n": "context not\navailable" if ss else "no recent\nchats"}
+            if ss:
+                working = [s for s in ss if s["m"] == WORKING]
+                s = (working or ss)[0]
+                d["m"] = s["m"]
+                d["s"] = {WORKING: f"{len(working)} working" if len(working) > 1 else "Working", WAITING: "Your turn"}.get(s["m"], "Idle " + ago(time.time() - s["at"]))
+                d["md"] = clean(s["model"], 23)
+                if s["ctx"] >= 0:
+                    d["c"], d["w"] = round(s["ctx"] / 1000), round(s["win"] / 1000) or -1
+            for k in ("h5", "wk"):
+                d[k], d[k + "r"] = self.limit(i, k)
+            cols.append(d)
+        rows = sorted((s for ss in all_ss for s in ss), key=lambda s: (s["m"] != WORKING, -s["at"]))[:7]
+        ses = [{"a": s["a"], "m": s["m"], "p": round(100 * s["ctx"] / s["win"]) if s["ctx"] >= 0 and s["win"] else -1,
+                "c": round(s["ctx"] / 1000) if s["ctx"] >= 0 else -1, "t": clean(s["t"], 63), "u": clean(s["u"], 47),
+                "g": ago(time.time() - s["at"])} for s in rows]
+        with self.lock:
+            self.shown = rows
+        return {"ai": cols, "ses": ses}
+
+
+# ---------- Mac readings ----------
+def top_apps():
+    use = {}
+    for line in run("ps", "-axo", "pcpu=,comm=").splitlines():
+        p = line.split(None, 1)
+        if len(p) == 2:
+            m = re.search(r"/([^/]+)\.app/", p[1])
+            name = m[1] if m else os.path.basename(p[1])
+            use[name] = use.get(name, 0) + float(p[0])
+    n = psutil.cpu_count() or 1
+    return {"top": [[clean(k, 27), round(v / n)] for k, v in sorted(use.items(), key=lambda x: -x[1])[:4]]}
+
+
+def now_playing():
+    try:
+        d = json.loads(run("osascript", "-l", "JavaScript", "-e", NOW_PLAYING) or "{}")
+    except ValueError:
+        d = {}
+    return {"mt": clean(d.get("mt"), 63), "ma": clean(d.get("ma") or d.get("ms"), 47), "mp": d.get("mp", 0)}
+
+
+class Readings:
+    """Slow readings run in background threads so the once-a-second stream stays steady."""
+    def __init__(self, mac):
+        self.data, self.mac, self.ai, self.net = {}, mac, AI(), (time.time(), psutil.net_io_counters())
+        self.lock = threading.Lock()
+        psutil.cpu_percent()
+
+    def update(self, d):
+        if d:
+            with self.lock:
+                self.data |= d
+
+    def start(self):
+        for fn, every in ((self.mac.controls, 2), (now_playing, 3), (top_apps, 3), (self.ai.scan, 2), (self.ai.poll, USAGE_EVERY)):
+            threading.Thread(target=self.loop, args=(fn, every), daemon=True).start()
+
+    def loop(self, fn, every):
+        while True:
+            try:
+                self.update(fn())
+            except Exception as e:
+                log("reading failed:", fn.__name__, repr(e))
+            time.sleep(every)
+
+    def snapshot(self):
+        with self.lock:
+            d = dict(self.data)
+        now, vm, bat = datetime.now(), psutil.virtual_memory(), psutil.sensors_battery()
+        t0, n0 = self.net
+        n1, t1 = psutil.net_io_counters(), time.time()
+        self.net, dt = (t1, n1), max(t1 - t0, 0.05)
+        return {"time": now.strftime("%H:%M"), "date": now.strftime("%A %-d %B"), **self.ai.snapshot(),
+                "mac": {"cpu": round(psutil.cpu_percent()), "ram": round(vm.percent),
+                        "rt": f"{(vm.total - vm.available) / 2**30:.1f} of {vm.total / 2**30:.0f} GB",
+                        "dsk": round(psutil.disk_usage("/System/Volumes/Data").percent),
+                        "bat": round(bat.percent) if bat else 100, "ac": int(bat.power_plugged) if bat else 1,
+                        "up": round(max(0, n1.bytes_sent - n0.bytes_sent) / dt / 1024),
+                        "dn": round(max(0, n1.bytes_recv - n0.bytes_recv) / dt / 1024), "top": d.get("top", [])},
+                "ctl": {"vol": d.get("vol", 0), "mic": d.get("mic", 0), "mut": int(d.get("mut", 0)), "mm": int(d.get("mm", 0)),
+                        "bri": d.get("bri", -1), "caf": int(self.mac.caffeinated()), "mp": d.get("mp", 0),
+                        "mt": d.get("mt", ""), "ma": d.get("ma", "")}}
+
+
+# ---------- link ----------
+def find_port():
+    return next((p.device for p in list_ports.comports() if (p.vid, p.pid) == (VID, PID)), None)
+
+
+def open_port(dev, restart=False):
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout, s.write_timeout = dev, 115200, 0.05, 2
+    # Both on = keep running. Both off makes the ESP32-S3's USB port restart the board.
+    s.dtr = s.rts = not restart
+    s.exclusive = True
+    s.open()
+    return s
+
+
+def usb_reconnect():
+    """Like unplugging and replugging, for when the USB link itself is stuck."""
+    import libusb_package, usb.core
+    d = list(usb.core.find(find_all=True, idVendor=VID, idProduct=PID, backend=libusb_package.get_libusb1_backend()))
+    if len(d) == 1:
+        d[0].reset()
+
+
+class Stuck(Exception):
+    pass
+
+
+class Link:
+    def __init__(self, port, mac, readings):
+        self.s, self.mac, self.r = port, mac, readings
+        self.buf, self.q, self.acked, self.bad, self.toast, self.dirty = b"", 0, 0, 0, {}, False
+        self.quiet_until, self.last_ack = time.time() + 1.5, None
+
+    def _refresh_media(self):
+        time.sleep(0.25)
+        try:
+            self.r.update(now_playing())
+            self.dirty = True
+        except Exception:
+            pass
+
+    def send(self, d):
+        self.q += 1
+        try:
+            self.s.write(json.dumps({"q": self.q} | d, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+        except serial.SerialTimeoutException:
+            raise Stuck from None
+        if self.last_ack is None:
+            self.last_ack = time.time()
+
+    def pump(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            self.buf += self.s.read(self.s.in_waiting or 1)
+            while b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                self.line(line)
+        if self.last_ack and time.time() - self.last_ack > 6:
+            raise Stuck
+
+    def line(self, line):
+        if line.startswith(b"ESP-ROM"):
+            self.quiet_until = time.time() + 2  # starting up: data sent now can jam it
+        try:
+            m = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(m, dict):
+            return
+        e = m.get("evt")
+        if e == "ack":
+            self.acked, self.last_ack = self.acked + 1, time.time()
+        elif e == "bad":
+            self.bad += 1; log("the board could not read a message:", m.get("why"))
+        elif e == "boot":
+            log("board started:", m.get("fw")); self.quiet_until = time.time() + 0.5
+        elif e == "error":
+            log("board error:", m.get("why"))
+        elif "cmd" in m:
+            log("button:", m)
+            try:
+                if m["cmd"] == "open":
+                    name = self.r.ai.shown_app(int(m.get("i", -1)))
+                    m = {"cmd": "app", "name": name} if name else {}
+                r = self.mac.handle(m)
+                if r:
+                    msg = r[0].capitalize() if r[0].isupper() else r[0]
+                    self.toast = {"toast": clean(msg, 60), "ok": bool(r[1])}
+                cmd = m.get("cmd")
+                if cmd in ("vol", "mic", "mute", "mic_mute"):
+                    self.r.update(self.mac.volume())
+                    self.dirty = True
+                elif cmd == "bright":
+                    self.r.update(self.mac.brightness())
+                    self.dirty = True
+                elif cmd == "sys" and m.get("act") == "caffeinate":
+                    self.dirty = True
+                elif cmd == "media":
+                    threading.Thread(target=self._refresh_media, daemon=True).start()
+            except Exception as x:
+                log("command failed:", m, repr(x)); self.toast = {"toast": "That didn't work", "ok": False}
+
+    def step(self, every=1.0):
+        if time.time() < self.quiet_until:
+            return self.pump(0.1)
+        d, self.toast, self.dirty = self.r.snapshot() | self.toast, {}, False
+        self.send(d)
+        t = time.time() + every
+        while time.time() < t and not self.toast and not self.dirty:
+            self.pump(0.05)
+
+    def shot(self, path):
+        """Save the exact picture the board is showing."""
+        self.send({"shot": True})
+        raw, end = b"", time.time() + 15
+        while time.time() < end:
+            raw += self.s.read(65536)
+            i = raw.find(b'{"evt":"shot"')
+            j = raw.find(b"\n", i) + 1 if i >= 0 else 0
+            if j and len(raw) >= j + 768000:
+                px = struct.unpack("<384000H", raw[j:j + 768000])
+                self.buf, self.last_ack = raw[j + 768000:], time.time()
+                break
+        else:
+            raise Stuck
+        rows = bytearray()
+        for y in range(480):
+            rows.append(0)
+            for v in px[y * 800:y * 800 + 800]:
+                rows += bytes(((v >> 11) * 255 // 31, (v >> 5 & 63) * 255 // 63, (v & 31) * 255 // 31))
+        c = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))
+        with open(path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 800, 480, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(bytes(rows))) + c(b"IEND", b""))
+
+
+def main():
+    mac = Mac()
+    readings = Readings(mac)
+    if "--print" in sys.argv:
+        readings.ai.poll(); readings.ai.scan()
+        readings.update(mac.controls() | now_playing() | top_apps())
+        time.sleep(1)
+        return print(json.dumps(readings.snapshot(), indent=1, ensure_ascii=False))
+    lock = open(os.path.join(tempfile.gettempdir(), "field04-bridge.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("The FIELD-04 bridge is already running.")
+    readings.start()
+    if "--selftest" in sys.argv:
+        out = sys.argv[-1]
+        os.makedirs(out, exist_ok=True)
+        time.sleep(12)
+        with open_port(find_port() or sys.exit("Board not found.")) as s:
+            k, end = Link(s, mac, readings), time.time() + 30
+            while time.time() < end:
+                k.step(0.2)
+            k.pump(1)
+            print(f"sent {k.q}, acknowledged {k.acked}, unreadable {k.bad}", flush=True)
+            for i, n in enumerate(("ai", "sessions", "mac", "controls")):
+                k.send({"page": i}); k.step(0.6); k.shot(f"{out}/{n}.png")
+            k.send({"page": 0}); k.pump(0.5)
+        return
+    waiting, stuck = False, 0
+    while True:
+        dev = find_port()
+        if not dev:
+            if not waiting:
+                log("waiting for the board to be plugged in"); waiting = True
+            time.sleep(1)
+            continue
+        try:
+            with open_port(dev) as s:
+                log("connected on", dev); waiting = False
+                k = Link(s, mac, readings)
+                while True:
+                    k.step()
+                    if k.acked > 5:
+                        stuck = 0
+        except Stuck:
+            stuck += 1
+            log("the board stopped answering; reconnecting USB")
+            try:  # a plain restart doesn't clear a jammed link, a USB reconnect does
+                if stuck > 1:
+                    open_port(dev, restart=True).close()
+                usb_reconnect()
+            except Exception as e:
+                log("recovery step failed:", repr(e))
+            time.sleep(min(30, 2 * stuck))
+        except (serial.SerialException, OSError) as e:
+            log("link lost, retrying:", e)
+            time.sleep(2)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()

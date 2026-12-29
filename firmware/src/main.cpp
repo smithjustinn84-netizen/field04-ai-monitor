@@ -1,0 +1,205 @@
+// FIELD-04 AI center for the Waveshare ESP32-S3-Touch-LCD-4.3B.
+// Data comes from the Mac bridge as one JSON object per line over USB; every line is acknowledged.
+#include <Arduino.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <esp_heap_caps.h>
+#include <esp_lcd_panel_ops.h>
+#include <esp_lcd_panel_rgb.h>
+#include "ui.h"
+
+#define FW "field04-ai 1.1"
+static const int W = 800, HGT = 480;
+static esp_lcd_panel_handle_t panel;
+static uint16_t *fb[2];
+static SemaphoreHandle_t vsync, txLock, stLock;
+static state_t shared;
+static volatile bool fresh, wantShot;
+static volatile int wantPage = -1;
+static volatile uint32_t lastRx;
+static char toastMsg[64]; static bool toastOk; static volatile bool toastNew;
+static bool lit = true, manualSleep = false;
+
+// ---- CH422G control lines: bit1 touch reset, bit2 backlight, bit3 LCD reset, bit4 SD select.
+// Bit5 stays 0: the previous firmware did the same, and it keeps the USB link routed.
+static void lines(uint8_t v) { Wire.beginTransmission(0x38); Wire.write(v); Wire.endTransmission(); }
+static void backlight(bool on) { if (on != lit) { lit = on; lines(on ? 0x1E : 0x1A); } }
+
+static void say(const char *s) {
+    xSemaphoreTake(txLock, portMAX_DELAY);
+    Serial.println(s);
+    xSemaphoreGive(txLock);
+}
+
+// ---- touch (GT911) ----
+static uint8_t gt = 0;
+static bool gtRead(uint16_t reg, uint8_t *b, int n) {
+    Wire.beginTransmission(gt); Wire.write(reg >> 8); Wire.write(reg & 255);
+    if (Wire.endTransmission(false)) return false;
+    if (Wire.requestFrom((int)gt, n) != n) return false;
+    for (int i = 0; i < n; i++) b[i] = Wire.read();
+    return true;
+}
+static void touchInit() {
+    pinMode(4, OUTPUT); digitalWrite(4, LOW);   // low during reset selects address 0x5D
+    lines(0x18); delay(20); lines(0x1A); delay(60);
+    pinMode(4, INPUT); delay(60);
+    for (uint8_t a : {0x5D, 0x14}) { Wire.beginTransmission(a); if (!Wire.endTransmission()) { gt = a; break; } }
+}
+static void touchRead(lv_indev_t *, lv_indev_data_t *d) {
+    static int x, y; static bool down, swallow; static uint32_t seen;
+    uint8_t st, p[4];
+    if (gt && gtRead(0x814E, &st, 1) && (st & 0x80)) {
+        if ((st & 15) && gtRead(0x8150, p, 4)) { x = p[0] | p[1] << 8; y = p[2] | p[3] << 8; down = true; seen = millis(); }
+        else down = false;
+        Wire.beginTransmission(gt); Wire.write(0x81); Wire.write(0x4E); Wire.write(0); Wire.endTransmission();
+    } else if (down && millis() - seen > 200) down = false;
+    if (down && !lit) { manualSleep = false; backlight(true); swallow = true; lastRx = millis(); }  // first touch only wakes the screen
+    if (!down) swallow = false;
+    d->point.x = constrain(x, 0, W - 1); d->point.y = constrain(y, 0, HGT - 1);
+    d->state = down && !swallow ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+}
+
+// ---- display ----
+static bool IRAM_ATTR onVsync(esp_lcd_panel_handle_t, const esp_lcd_rgb_panel_event_data_t *, void *) {
+    BaseType_t hp = pdFALSE; xSemaphoreGiveFromISR(vsync, &hp); return hp == pdTRUE;
+}
+static void flush(lv_display_t *d, const lv_area_t *, uint8_t *px) {
+    if (lv_display_flush_is_last(d)) {
+        esp_lcd_panel_draw_bitmap(panel, 0, 0, W, HGT, px);   // swaps to this full frame at the next refresh
+        xSemaphoreTake(vsync, 0); xSemaphoreTake(vsync, pdMS_TO_TICKS(60));
+    }
+    lv_display_flush_ready(d);
+}
+static bool displayInit() {
+    esp_lcd_rgb_panel_config_t c = {};
+    c.clk_src = LCD_CLK_SRC_DEFAULT;
+    c.timings.pclk_hz = 16000000; c.timings.h_res = W; c.timings.v_res = HGT;
+    c.timings.hsync_pulse_width = 4; c.timings.hsync_back_porch = 8; c.timings.hsync_front_porch = 8;
+    c.timings.vsync_pulse_width = 4; c.timings.vsync_back_porch = 8; c.timings.vsync_front_porch = 8;
+    c.timings.flags.pclk_active_neg = 1;
+    c.data_width = 16;
+    c.in_color_format = LCD_COLOR_FMT_RGB565; c.out_color_format = LCD_COLOR_FMT_RGB565;
+    c.num_fbs = 2; c.bounce_buffer_size_px = W * 10; c.dma_burst_size = 64;
+    c.hsync_gpio_num = GPIO_NUM_46; c.vsync_gpio_num = GPIO_NUM_3; c.de_gpio_num = GPIO_NUM_5; c.pclk_gpio_num = GPIO_NUM_7;
+    c.disp_gpio_num = GPIO_NUM_NC;
+    static const int pins[16] = {14, 38, 18, 17, 10, 39, 0, 45, 48, 47, 21, 1, 2, 42, 41, 40};
+    for (auto &g : c.data_gpio_nums) g = GPIO_NUM_NC;
+    for (int i = 0; i < 16; i++) c.data_gpio_nums[i] = (gpio_num_t)pins[i];
+    c.flags.fb_in_psram = 1;
+    if (esp_lcd_new_rgb_panel(&c, &panel) != ESP_OK) return false;
+    esp_lcd_rgb_panel_event_callbacks_t cb = {}; cb.on_vsync = onVsync;
+    esp_lcd_rgb_panel_register_event_callbacks(panel, &cb, nullptr);
+    return esp_lcd_panel_reset(panel) == ESP_OK && esp_lcd_panel_init(panel) == ESP_OK &&
+           esp_lcd_rgb_panel_get_frame_buffer(panel, 2, (void **)&fb[0], (void **)&fb[1]) == ESP_OK;
+}
+
+// ---- incoming data ----
+template <size_t N> static void str(char (&dst)[N], JsonVariantConst v) { strlcpy(dst, v | "", N); }
+static void apply(JsonDocument &j) {
+    static state_t s;
+    str(s.time, j["time"]); str(s.date, j["date"]);
+    for (int i = 0; i < AI_COUNT; i++) {
+        JsonVariantConst a = j["ai"][i]; ai_t &o = s.ai[i];
+        o.mood = a["m"] | 0; o.ctx_k = a["c"] | -1; o.win_k = a["w"] | -1; o.h5 = a["h5"] | -1; o.wk = a["wk"] | -1;
+        str(o.status, a["s"]); str(o.model, a["md"]); str(o.h5r, a["h5r"]); str(o.wkr, a["wkr"]); str(o.note, a["n"]);
+    }
+    s.n_ses = 0;
+    for (JsonVariantConst r : j["ses"].as<JsonArrayConst>()) {
+        if (s.n_ses >= MAX_SES) break;
+        ses_t &o = s.ses[s.n_ses++];
+        o.ai = constrain((int)(r["a"] | 0), 0, AI_COUNT - 1); o.mood = r["m"] | 0; o.pct = r["p"] | -1; o.ctx_k = r["c"] | -1;
+        str(o.title, r["t"]); str(o.sub, r["u"]); str(o.age, r["g"]);
+    }
+    JsonVariantConst m = j["mac"];
+    s.cpu = m["cpu"] | 0; s.ram = m["ram"] | 0; s.dsk = m["dsk"] | 0; s.bat = m["bat"] | 0; s.ac = m["ac"] | 0; s.up = m["up"] | 0; s.dn = m["dn"] | 0;
+    str(s.ramtxt, m["rt"]);
+    s.n_top = 0;
+    for (JsonVariantConst t : m["top"].as<JsonArrayConst>()) { if (s.n_top >= MAX_TOP) break; str(s.top[s.n_top].name, t[0]); s.top[s.n_top++].cpu = t[1] | 0; }
+    JsonVariantConst c = j["ctl"];
+    s.vol = c["vol"] | 0; s.mut = c["mut"] | 0; s.mic = c["mic"] | 0; s.mm = c["mm"] | 0; s.bri = c["bri"] | -1; s.caf = c["caf"] | 0; s.mp = c["mp"] | 0;
+    str(s.mt, c["mt"]); str(s.ma, c["ma"]);
+    xSemaphoreTake(stLock, portMAX_DELAY);
+    shared = s; fresh = true;
+    if (j["toast"].is<const char *>()) { str(toastMsg, j["toast"]); toastOk = j["ok"] | true; toastNew = true; }
+    xSemaphoreGive(stLock);
+}
+static void rxTask(void *) {
+    static char line[8192]; size_t n = 0; bool over = false; uint32_t hello = 0; char b[120];
+    for (;;) {
+        int got = 0;
+        while (Serial.available()) {
+            int ch = Serial.read(); got++;
+            if (ch < 0) break;
+            if (ch != '\n') { if (n < sizeof line - 1) line[n++] = ch; else over = true; continue; }
+            line[n] = 0;
+            JsonDocument j;
+            DeserializationError e = over ? DeserializationError(DeserializationError::NoMemory) : deserializeJson(j, line, n);
+            n = 0; over = false;
+            if (e) { snprintf(b, sizeof b, "{\"evt\":\"bad\",\"why\":\"%s\"}", e.c_str()); say(b); continue; }
+            lastRx = millis();
+            if (j["shot"] | false) wantShot = true;
+            if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
+            if (j["ai"].is<JsonArray>()) apply(j);
+            snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld}", (long)(j["q"] | -1L)); say(b);
+        }
+        if (millis() - hello > 2000 && (!lastRx || millis() - lastRx > 3000)) {  // only when nobody is talking to us
+            hello = millis();
+            snprintf(b, sizeof b, "{\"evt\":\"hello\",\"fw\":\"%s\",\"touch\":%d,\"up\":%lu}", FW, gt, (unsigned long)millis() / 1000); say(b);
+        }
+        if (!got) vTaskDelay(pdMS_TO_TICKS(4));
+    }
+}
+static void sendShot() {   // the exact pixels on the panel, for checking from the Mac
+    lv_display_t *d = lv_display_get_default();
+    const uint8_t *p = (const uint8_t *)lv_display_get_buf_active(d)->data;
+    p = p == (uint8_t *)fb[0] ? (uint8_t *)fb[1] : (uint8_t *)fb[0];   // the one being shown
+    xSemaphoreTake(txLock, portMAX_DELAY);
+    Serial.setTxTimeoutMs(1000);
+    Serial.printf("{\"evt\":\"shot\",\"bytes\":%d}\n", W * HGT * 2);
+    for (int i = 0; i < W * HGT * 2; i += 2048) Serial.write(p + i, 2048);
+    Serial.println();
+    Serial.setTxTimeoutMs(20);
+    xSemaphoreGive(txLock);
+}
+
+void setup() {
+    Serial.setRxBufferSize(16384); Serial.setTxBufferSize(4096);
+    Serial.begin(115200); Serial.setTxTimeoutMs(20);
+    vsync = xSemaphoreCreateBinary(); txLock = xSemaphoreCreateMutex(); stLock = xSemaphoreCreateMutex();
+    Wire.begin(8, 9, 400000);
+    Wire.beginTransmission(0x24); Wire.write(0x01); Wire.endTransmission();   // control lines are outputs
+    lines(0x12); delay(10); lines(0x1A); delay(50);                            // reset the LCD, light still off
+    touchInit();
+    if (!displayInit()) for (;;) { say("{\"evt\":\"error\",\"why\":\"display init failed\"}"); delay(2000); }
+    lv_init();
+    lv_tick_set_cb([]() -> uint32_t { return millis(); });
+    lv_display_t *d = lv_display_create(W, HGT);
+    lv_display_set_flush_cb(d, flush);
+    lv_display_set_buffers(d, fb[1], fb[0], W * HGT * 2, LV_DISPLAY_RENDER_MODE_DIRECT);
+    lv_indev_t *in = lv_indev_create(); lv_indev_set_type(in, LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in, touchRead);
+    ui_init([](const char *s) { say(s); });
+    ui_set_sleep_cb([]() { manualSleep = true; backlight(false); });
+    lv_refr_now(d);
+    lit = false; backlight(true);
+    say("{\"evt\":\"boot\",\"fw\":\"" FW "\"}");
+    xTaskCreatePinnedToCore(rxTask, "rx", 12288, nullptr, 5, nullptr, 0);
+}
+void loop() {
+    static state_t s; static uint32_t quiet;
+    if (fresh || toastNew) {
+        xSemaphoreTake(stLock, portMAX_DELAY);
+        bool f = fresh, t = toastNew; char m[64]; bool ok = toastOk;
+        if (f) s = shared;
+        strlcpy(m, toastMsg, sizeof m); fresh = false; toastNew = false;
+        xSemaphoreGive(stLock);
+        if (f) { ui_update(&s); quiet = millis(); if (!manualSleep) backlight(true); }
+        if (t) ui_toast(m, ok);
+    }
+    if (quiet && millis() - quiet > 6000) ui_link(false);
+    if (quiet && millis() - max(quiet, (uint32_t)lastRx) > 10 * 60000UL) backlight(false);   // Mac asleep or bridge stopped
+    if (wantPage >= 0) { ui_show(wantPage); wantPage = -1; }
+    if (wantShot) { wantShot = false; sendShot(); }
+    uint32_t w = lv_timer_handler();
+    delay(constrain(w, 1, 10));
+}

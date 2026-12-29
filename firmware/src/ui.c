@@ -1,0 +1,461 @@
+// FIELD-04 AI center: four pages at 800x480. Shared by the board and the Mac preview.
+#include "ui.h"
+#include <stdio.h>
+#include <string.h>
+LV_FONT_DECLARE(font_16) LV_FONT_DECLARE(font_20) LV_FONT_DECLARE(font_28) LV_FONT_DECLARE(font_44)
+
+#define C_BG 0x121417
+#define C_LINE 0x2A2F36
+#define C_TRACK 0x262B32
+#define C_BTN 0x1D2126
+#define C_TEXT 0xF1EEE8
+#define C_DIM 0x98A0AB
+#define C_WARN 0xF5B942
+#define C_BAD 0xF2664F
+#define C_MAC 0xB9C2CE
+static const uint32_t ACC[AI_COUNT] = {0xE08562, 0x5FE0B0, 0x8E9BFF};
+static const char *NAME[AI_COUNT] = {"Claude", "Codex", "Gemini"};
+static const char *APP[AI_COUNT] = {"Claude", "ChatGPT", "Antigravity"};
+static const char *TAB[4] = {"AI", "Sessions", "Mac", "Controls"};
+
+static void (*tx)(const char *);
+static void (*sleep_cb)(void);
+static state_t S;
+static bool have, live;
+static int cur_page;
+static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep, *b_focus_hdr, *toast, *body;
+static lv_timer_t *toast_timer;
+
+typedef struct { lv_obj_t *label, *value, *bar; int w; } meter_t;
+static struct { avatar_t av; lv_obj_t *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
+static struct { lv_obj_t *row, *title, *sub, *bar, *pct, *st; avatar_t av; } row[MAX_SES];
+static lv_obj_t *ses_empty, *strip[5];
+static lv_obj_t *m_cpu, *chart, *m_top[MAX_TOP], *m_topv[MAX_TOP], *m_net;
+static lv_chart_series_t *ser;
+static meter_t m_mem, m_dsk, m_bat;
+static lv_obj_t *c_vol, *c_mic, *c_volv, *c_micv, *c_briv, *c_np, *c_np2, *c_play, *b_mute, *b_mm, *b_caf, *b_focus;
+static uint32_t held, ctl_held, last_chart;  // hold windows so incoming data doesn't fight touches
+static int focus_left = -1;
+
+static lv_color_t H(uint32_t c) { return lv_color_hex(c); }
+static uint32_t level(int pct, uint32_t normal) { return pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : normal; }
+
+static lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h) {
+    lv_obj_t *o = lv_obj_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+static lv_obj_t *fill(lv_obj_t *p, int x, int y, int w, int h, uint32_t c, int r) {
+    lv_obj_t *o = box(p, x, y, w, h);
+    lv_obj_set_style_bg_color(o, H(c), 0); lv_obj_set_style_bg_opa(o, 255, 0); lv_obj_set_style_radius(o, r, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+static lv_obj_t *text(lv_obj_t *p, int x, int y, int w, const lv_font_t *f, uint32_t c, lv_text_align_t al, const char *s) {
+    lv_obj_t *l = lv_label_create(p);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_pos(l, x, y); lv_obj_set_size(l, w, lv_font_get_line_height(f));
+    lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, H(c), 0); lv_obj_set_style_text_align(l, al, 0);
+    lv_label_set_text(l, s);
+    return l;
+}
+static void set(lv_obj_t *l, const char *s) { if (strcmp(lv_label_get_text(l), s)) lv_label_set_text(l, s); }
+static void tint(lv_obj_t *l, uint32_t c) { lv_obj_set_style_text_color(l, H(c), 0); }
+static lv_obj_t *bar(lv_obj_t *p, int x, int y, int w, int h, uint32_t c) {
+    lv_obj_t *b = lv_bar_create(p);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, h);
+    lv_obj_set_style_bg_color(b, H(C_TRACK), 0); lv_obj_set_style_bg_opa(b, 255, 0); lv_obj_set_style_radius(b, h / 2, 0);
+    lv_obj_set_style_bg_color(b, H(c), LV_PART_INDICATOR); lv_obj_set_style_bg_opa(b, 255, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(b, h / 2, LV_PART_INDICATOR);
+    lv_bar_set_range(b, 0, 100);
+    return b;
+}
+static void setbar(lv_obj_t *b, int pct, uint32_t c) {
+    lv_bar_set_value(b, pct < 0 ? 0 : pct > 100 ? 100 : pct, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(b, H(level(pct, c)), LV_PART_INDICATOR);
+}
+static meter_t meter(lv_obj_t *p, int x, int y, int w, uint32_t c) {
+    meter_t m;
+    m.w = w;
+    m.label = text(p, x, y, w - 58, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    m.value = text(p, x + w - 56, y - 3, 56, &font_20, C_TEXT, LV_TEXT_ALIGN_RIGHT, "");
+    m.bar = bar(p, x, y + 24, w, 8, c);
+    return m;
+}
+static void setlimit(meter_t *m, const char *what, int pct, const char *reset, uint32_t c) {
+    char b[48];
+    if (pct < 0) {
+        lv_obj_set_width(m->label, m->w);
+        snprintf(b, sizeof b, pct == -1 ? "%s limit: none" : "%s: not known yet", what);
+        set(m->label, b); set(m->value, "");
+    } else {
+        lv_obj_set_width(m->label, m->w - 58);
+        if (reset[0]) snprintf(b, sizeof b, "%s, resets in %s", what, reset); else snprintf(b, sizeof b, "%s", what);
+        set(m->label, b);
+        snprintf(b, sizeof b, "%d%%", pct); set(m->value, b); tint(m->value, level(pct, C_TEXT));
+    }
+    setbar(m->bar, pct, c);
+}
+
+static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, uint32_t c);
+
+// ---- actions ----
+static void send_sys(const char *a) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"sys\",\"act\":\"%s\"}", a); tx(b); }
+static void on_col(lv_event_t *e) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"app\",\"name\":\"%s\"}", APP[(intptr_t)lv_event_get_user_data(e)]); tx(b); }
+static void on_row(lv_event_t *e) {
+    int i = (intptr_t)lv_event_get_user_data(e);
+    if (i < S.n_ses) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"open\",\"i\":%d}", i); tx(b); }
+}
+static void on_sys(lv_event_t *e) { send_sys(lv_event_get_user_data(e)); }
+static void on_cmd(lv_event_t *e) { tx(lv_event_get_user_data(e)); }
+static void on_mute(lv_event_t *e) {
+    (void)e;
+    S.mut = !S.mut; ctl_held = lv_tick_get() | 1;
+    toggle(b_mute, S.mut, "Unmute", "Mute", 0x5A2B24);
+    tx("{\"cmd\":\"mute\"}");
+}
+static void on_mic_mute(lv_event_t *e) {
+    (void)e;
+    S.mm = !S.mm; ctl_held = lv_tick_get() | 1;
+    toggle(b_mm, S.mm, "Mic on", "Mic off", 0x5A2B24);
+    tx("{\"cmd\":\"mic_mute\"}");
+}
+static void on_caf(lv_event_t *e) {
+    (void)e;
+    S.caf = !S.caf; ctl_held = lv_tick_get() | 1;
+    toggle(b_caf, S.caf, "Awake: on", "Keep awake", 0x1F4A3C);
+    send_sys("caffeinate");
+}
+static void on_play(lv_event_t *e) {
+    (void)e;
+    if (S.mt[0]) {
+        S.mp = !S.mp; ctl_held = lv_tick_get() | 1;
+        set(lv_obj_get_child(c_play, 0), S.mp ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    }
+    tx("{\"cmd\":\"media\",\"act\":\"playpause\"}");
+}
+static void on_bright(lv_event_t *e) {
+    int delta = (int)(intptr_t)lv_event_get_user_data(e);
+    if (S.bri >= 0) {
+        int next = S.bri + (delta > 0 ? 6 : -6);
+        S.bri = next < 0 ? 0 : next > 100 ? 100 : next;
+        char b[16]; snprintf(b, sizeof b, "%d%%", S.bri); set(c_briv, b);
+    }
+    tx(delta > 0 ? "{\"cmd\":\"bright\",\"delta\":1}" : "{\"cmd\":\"bright\",\"delta\":-1}");
+}
+static void on_sleep(lv_event_t *e) { (void)e; if (sleep_cb) sleep_cb(); }
+static void on_focus_hdr(lv_event_t *e) { (void)e; ui_show(3); }
+static void on_fader(lv_event_t *e) {
+    lv_obj_t *s = lv_event_get_target(e);
+    int v = lv_slider_get_value(s);
+    char b[48];
+    held = lv_tick_get() | 1;
+    snprintf(b, sizeof b, "%d%%", v); set(s == c_vol ? c_volv : c_micv, b);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) { snprintf(b, sizeof b, "{\"cmd\":\"%s\",\"val\":%d}", s == c_vol ? "vol" : "mic", v); tx(b); }
+}
+static void update_hdr(void) {
+    if (live && have) lv_obj_remove_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
+    if (live && have && focus_left >= 0) lv_obj_remove_flag(b_focus_hdr, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(b_focus_hdr, LV_OBJ_FLAG_HIDDEN);
+}
+static void update_ai_dot(void) {
+    if (!live || !have || cur_page == 0) { lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN); return; }
+    bool wait = false, work = false;
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (S.ai[i].mood == MOOD_WAITING) wait = true;
+        else if (S.ai[i].mood == MOOD_WORKING) work = true;
+    }
+    if (!wait && !work) { lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN); return; }
+    lv_obj_set_style_bg_color(ai_dot, H(wait ? 0xFFD166 : 0x5FE0B0), 0);
+    lv_obj_remove_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
+}
+static void focus_label(void) {
+    char b[32];
+    if (focus_left < 0) snprintf(b, sizeof b, "Focus 25 min"); else snprintf(b, sizeof b, "Focus %02d:%02d", focus_left / 60, focus_left % 60);
+    set(lv_obj_get_child(b_focus, 0), b);
+    lv_obj_set_style_bg_color(b_focus, H(focus_left < 0 ? C_BTN : 0x3A3222), 0);
+    if (focus_left >= 0) set(lv_obj_get_child(b_focus_hdr, 0), b);
+    update_hdr();
+}
+static void on_focus(lv_event_t *e) { (void)e; focus_left = focus_left < 0 ? 25 * 60 : -1; focus_label(); }
+static void focus_tick(lv_timer_t *t) {
+    (void)t;
+    if (focus_left < 0) return;
+    if (--focus_left < 0) { tx("{\"cmd\":\"notify\",\"title\":\"Focus session done\",\"msg\":\"25 minutes are up.\"}"); ui_toast("Focus session done", true); }
+    focus_label();
+}
+void ui_set_sleep_cb(void (*cb)(void)) { sleep_cb = cb; }
+void ui_show(int n) {
+    cur_page = n;
+    for (int i = 0; i < 4; i++) {
+        if (i == n) lv_obj_remove_flag(page[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(page[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(tabs[i], H(i == n ? 0x2B3139 : C_BG), 0);
+        tint(lv_obj_get_child(tabs[i], 0), i == n ? C_TEXT : C_DIM);
+    }
+    update_ai_dot();
+}
+static void on_tab(lv_event_t *e) { ui_show((intptr_t)lv_event_get_user_data(e)); }
+
+static lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *s, const lv_font_t *f, lv_event_cb_t cb, void *u) {
+    lv_obj_t *b = fill(p, x, y, w, h, C_BTN, 10);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(b, H(0x3A424C), LV_STATE_PRESSED);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, H(C_TEXT), 0);
+    lv_label_set_text(l, s); lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, u);
+    return b;
+}
+static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, uint32_t c) {
+    set(lv_obj_get_child(b, 0), on ? s_on : s_off);
+    lv_obj_set_style_bg_color(b, H(on ? c : C_BTN), 0);
+}
+
+// ---- pages ----
+static void build_ai(lv_obj_t *p) {
+    for (int i = 0; i < AI_COUNT; i++) {
+        int x = i * 267, w = 226;
+        lv_obj_t *c = box(p, x + (i ? 2 : 0), 0, 264, 306);
+        lv_obj_set_style_bg_color(c, H(0x1D2126), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(c, 255, LV_STATE_PRESSED);
+        lv_obj_set_style_radius(c, 10, 0);
+        lv_obj_add_event_cb(c, on_col, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        if (i) fill(p, x, 10, 1, 286, C_LINE, 0);
+        avatar_create(&col[i].av, c, i, 4, C_BG);
+        lv_obj_set_pos(col[i].av.canvas, 12, 4);
+        text(c, 134, 12, 126, &font_28, ACC[i], LV_TEXT_ALIGN_LEFT, NAME[i]);
+        col[i].status = text(c, 134, 47, 126, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        col[i].model = text(c, 134, 74, 126, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+        col[i].ctx = text(c, 20, 116, 124, &font_44, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        col[i].ctxsub = text(c, 132, 122, 114, &font_16, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+        lv_obj_set_height(col[i].ctxsub, 42); lv_label_set_long_mode(col[i].ctxsub, LV_LABEL_LONG_MODE_WRAP);
+        col[i].ctxbar = bar(c, 20, 170, w, 14, ACC[i]);
+        col[i].h5 = meter(c, 20, 200, w, ACC[i]);
+        col[i].wk = meter(c, 20, 250, w, ACC[i]);
+    }
+    static const char *L[5] = {"CPU", "Memory", "Disk", "Battery", "Download"};
+    fill(p, 20, 308, 760, 1, C_LINE, 0);
+    for (int i = 0; i < 5; i++) {
+        static const int X[5] = {20, 130, 330, 450, 580};
+        text(p, X[i], 316, 200, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, L[i]);
+        strip[i] = text(p, X[i], 334, i == 4 ? 204 : 190, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    }
+}
+static void build_sessions(lv_obj_t *p) {
+    for (int i = 0; i < MAX_SES; i++) {
+        lv_obj_t *r = row[i].row = box(p, 0, i * 53, 800, 53);
+        lv_obj_set_style_bg_color(r, H(0x1D2126), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(r, on_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        if (i) fill(r, 20, 0, 760, 1, C_LINE, 0);
+        avatar_create(&row[i].av, r, AI_CLAUDE, 1, C_BG);
+        lv_obj_set_pos(row[i].av.canvas, 20, 14);
+        row[i].title = text(r, 60, 5, 372, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        row[i].sub = text(r, 60, 29, 372, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+        row[i].bar = bar(r, 446, 22, 110, 10, C_TEXT);
+        row[i].pct = text(r, 566, 15, 70, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        row[i].st = text(r, 636, 15, 144, &font_20, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+    }
+    ses_empty = text(p, 20, 150, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "No AI sessions in the last two days");
+}
+static void build_mac(lv_obj_t *p) {
+    text(p, 20, 4, 200, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "CPU, last 2 minutes");
+    m_cpu = text(p, 300, 0, 160, &font_44, C_TEXT, LV_TEXT_ALIGN_RIGHT, "");
+    chart = lv_chart_create(p);
+    lv_obj_remove_style_all(chart);
+    lv_obj_set_pos(chart, 20, 60); lv_obj_set_size(chart, 440, 140);
+    lv_chart_set_type(chart, LV_CHART_TYPE_LINE); lv_chart_set_point_count(chart, 120);
+    lv_chart_set_axis_range(chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
+    lv_chart_set_div_line_count(chart, 3, 0);
+    lv_obj_set_style_line_color(chart, H(C_LINE), 0); lv_obj_set_style_line_width(chart, 1, 0);
+    lv_obj_set_style_line_width(chart, 3, LV_PART_ITEMS); lv_obj_set_style_size(chart, 0, 0, LV_PART_INDICATOR);
+    ser = lv_chart_add_series(chart, H(C_MAC), LV_CHART_AXIS_PRIMARY_Y);
+    text(p, 20, 222, 200, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "Busiest apps");
+    for (int i = 0; i < MAX_TOP; i++) {
+        m_top[i] = text(p, 20, 246 + i * 30, 340, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        m_topv[i] = text(p, 360, 246 + i * 30, 100, &font_20, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+    }
+    fill(p, 490, 10, 1, 350, C_LINE, 0);
+    m_mem = meter(p, 520, 10, 260, C_MAC); m_dsk = meter(p, 520, 78, 260, C_MAC); m_bat = meter(p, 520, 146, 260, C_MAC);
+    text(p, 520, 222, 200, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "Network");
+    m_net = text(p, 520, 246, 260, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    lv_obj_set_height(m_net, 80); lv_label_set_long_mode(m_net, LV_LABEL_LONG_MODE_WRAP);
+}
+static lv_obj_t *fader(lv_obj_t *p, int y, const char *name, lv_obj_t **val) {
+    text(p, 20, y, 200, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, name);
+    *val = text(p, 320, y, 100, &font_20, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+    lv_obj_t *s = lv_slider_create(p);
+    lv_obj_remove_style_all(s);
+    lv_obj_set_pos(s, 34, y + 40); lv_obj_set_size(s, 372, 14); lv_obj_set_ext_click_area(s, 18);
+    lv_obj_set_style_bg_color(s, H(C_TRACK), 0); lv_obj_set_style_bg_opa(s, 255, 0); lv_obj_set_style_radius(s, 7, 0);
+    lv_obj_set_style_bg_color(s, H(C_MAC), LV_PART_INDICATOR); lv_obj_set_style_bg_opa(s, 255, LV_PART_INDICATOR); lv_obj_set_style_radius(s, 7, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s, H(C_TEXT), LV_PART_KNOB); lv_obj_set_style_bg_opa(s, 255, LV_PART_KNOB);
+    lv_obj_set_style_radius(s, 99, LV_PART_KNOB); lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
+    lv_obj_add_event_cb(s, on_fader, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_add_event_cb(s, on_fader, LV_EVENT_RELEASED, NULL);
+    return s;
+}
+static void build_controls(lv_obj_t *p) {
+    c_vol = fader(p, 4, "Volume", &c_volv);
+    c_mic = fader(p, 84, "Microphone", &c_micv);
+    fill(p, 20, 164, 400, 1, C_LINE, 0);
+    c_np = text(p, 20, 176, 400, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    c_np2 = text(p, 20, 203, 400, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    button(p, 20, 236, 126, 58, LV_SYMBOL_PREV, &lv_font_montserrat_28, on_cmd, "{\"cmd\":\"media\",\"act\":\"prev\"}");
+    c_play = button(p, 157, 236, 126, 58, LV_SYMBOL_PLAY, &lv_font_montserrat_28, on_play, NULL);
+    button(p, 294, 236, 126, 58, LV_SYMBOL_NEXT, &lv_font_montserrat_28, on_cmd, "{\"cmd\":\"media\",\"act\":\"next\"}");
+    button(p, 20, 306, 152, 58, "Dimmer", &font_20, on_bright, (void *)(intptr_t)-1);
+    text(p, 176, 312, 88, &font_16, C_DIM, LV_TEXT_ALIGN_CENTER, "Screen");
+    c_briv = text(p, 176, 334, 88, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "--");
+    button(p, 268, 306, 152, 58, "Brighter", &font_20, on_bright, (void *)(intptr_t)1);
+    b_mute = button(p, 450, 4, 160, 82, "Mute", &font_20, on_mute, NULL);
+    b_mm = button(p, 620, 4, 160, 82, "Mic off", &font_20, on_mic_mute, NULL);
+    b_caf = button(p, 450, 97, 160, 82, "Keep awake", &font_20, on_caf, NULL);
+    button(p, 620, 97, 160, 82, "Screenshot", &font_20, on_sys, "screenshot");
+    button(p, 450, 190, 160, 82, "Hide others", &font_20, on_sys, "hide_others");
+    button(p, 620, 190, 160, 82, "Plain paste", &font_20, on_sys, "plain_paste");
+    b_focus = button(p, 450, 283, 160, 82, "Focus 25 min", &font_20, on_focus, NULL);
+    button(p, 620, 283, 160, 82, "Lock Mac", &font_20, on_sys, "lock");
+}
+
+static void animate(lv_timer_t *t) {
+    (void)t;
+    if (!lv_obj_has_flag(page[0], LV_OBJ_FLAG_HIDDEN)) {
+        for (int i = 0; i < AI_COUNT; i++) avatar_draw(&col[i].av);
+    } else if (!lv_obj_has_flag(page[1], LV_OBJ_FLAG_HIDDEN)) {
+        for (int i = 0; i < S.n_ses && i < MAX_SES; i++) {
+            if (row[i].av.mood == MOOD_WORKING || row[i].av.mood == MOOD_WAITING) avatar_draw(&row[i].av);
+        }
+    }
+}
+static void toast_hide(lv_timer_t *t) { lv_obj_add_flag(toast, LV_OBJ_FLAG_HIDDEN); lv_timer_pause(t); }
+void ui_toast(const char *m, bool ok) {
+    lv_label_set_text(lv_obj_get_child(toast, 0), m);
+    lv_obj_set_style_border_color(toast, H(ok ? 0x5FE0B0 : C_BAD), 0);
+    lv_obj_remove_flag(toast, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_reset(toast_timer); lv_timer_resume(toast_timer);
+}
+void ui_link(bool on) {
+    if (on == live && have) return;
+    live = on;
+    set(l_link, on ? "" : have ? "No data from the Mac" : "Waiting for the Mac bridge");
+    lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
+    if (!on) for (int i = 0; i < AI_COUNT; i++) col[i].av.mood = MOOD_ASLEEP;
+    update_hdr();
+    update_ai_dot();
+}
+
+void ui_update(const state_t *s) {
+    char b[96];
+    S = *s; have = true; ui_link(true);
+    set(l_time, s->time); set(l_date, s->date);
+    for (int i = 0; i < AI_COUNT; i++) {
+        const ai_t *a = &s->ai[i];
+        col[i].av.mood = a->mood; col[i].av.low = a->h5 >= 85 || a->wk >= 85;
+        set(col[i].status, a->status); set(col[i].model, a->model);
+        tint(col[i].status, a->mood == MOOD_WAITING ? 0xFFD166 : a->mood == MOOD_WORKING ? ACC[i] : C_DIM);
+        int pct = a->ctx_k >= 0 && a->win_k > 0 ? (a->ctx_k * 100 + a->win_k / 2) / a->win_k : -1;
+        if (pct >= 0) { snprintf(b, sizeof b, "%d%%", pct); set(col[i].ctx, b); snprintf(b, sizeof b, "context\n%dk of %dk", a->ctx_k, a->win_k); set(col[i].ctxsub, b); }
+        else if (a->ctx_k >= 0) { snprintf(b, sizeof b, "%dk", a->ctx_k); set(col[i].ctx, b); set(col[i].ctxsub, "context tokens,\nsize unknown"); }
+        else { set(col[i].ctx, "--"); set(col[i].ctxsub, a->note); }
+        tint(col[i].ctx, pct < 0 ? C_DIM : level(pct, C_TEXT));
+        setbar(col[i].ctxbar, pct, ACC[i]);
+        setlimit(&col[i].h5, "5-hour", a->h5, a->h5r, ACC[i]);
+        setlimit(&col[i].wk, "Weekly", a->wk, a->wkr, ACC[i]);
+    }
+    snprintf(b, sizeof b, "%d%%", s->cpu); set(strip[0], b); set(m_cpu, b); tint(strip[0], level(s->cpu, C_TEXT));
+    snprintf(b, sizeof b, "%s", s->ramtxt); set(strip[1], b); tint(strip[1], level(s->ram, C_TEXT));
+    snprintf(b, sizeof b, "%d%%", s->dsk); set(strip[2], b); tint(strip[2], level(s->dsk, C_TEXT));
+    snprintf(b, sizeof b, "%d%%", s->bat); set(strip[3], b); tint(strip[3], s->bat <= 10 && !s->ac ? C_BAD : s->bat <= 25 && !s->ac ? C_WARN : C_TEXT);
+    char d[16], u[16];
+    if (s->dn >= 1000) snprintf(d, sizeof d, "%.1f MB/s", s->dn / 1024.0); else snprintf(d, sizeof d, "%d KB/s", s->dn);
+    if (s->up >= 1000) snprintf(u, sizeof u, "%.1f MB/s", s->up / 1024.0); else snprintf(u, sizeof u, "%d KB/s", s->up);
+    set(strip[4], d);
+    snprintf(b, sizeof b, "%s down\n%s up", d, u); set(m_net, b);
+    if (!last_chart || lv_tick_elaps(last_chart) >= 950) {
+        last_chart = lv_tick_get() | 1;
+        lv_chart_set_next_value(chart, ser, s->cpu);
+    }
+    snprintf(b, sizeof b, "Memory, %s", s->ramtxt); set(m_mem.label, b);
+    snprintf(b, sizeof b, "%d%%", s->ram); set(m_mem.value, b); tint(m_mem.value, level(s->ram, C_TEXT)); setbar(m_mem.bar, s->ram, C_MAC);
+    set(m_dsk.label, "Disk"); snprintf(b, sizeof b, "%d%%", s->dsk); set(m_dsk.value, b); tint(m_dsk.value, level(s->dsk, C_TEXT)); setbar(m_dsk.bar, s->dsk, C_MAC);
+    set(m_bat.label, s->ac ? "Battery, plugged in" : "Battery"); snprintf(b, sizeof b, "%d%%", s->bat); set(m_bat.value, b);
+    uint32_t bat_c = !s->ac && s->bat <= 10 ? C_BAD : !s->ac && s->bat <= 25 ? C_WARN : C_MAC;
+    tint(m_bat.value, !s->ac && s->bat <= 10 ? C_BAD : !s->ac && s->bat <= 25 ? C_WARN : C_TEXT);
+    lv_bar_set_value(m_bat.bar, s->bat, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(m_bat.bar, H(bat_c), LV_PART_INDICATOR);
+    for (int i = 0; i < MAX_TOP; i++) {
+        set(m_top[i], i < s->n_top ? s->top[i].name : "");
+        if (i < s->n_top) snprintf(b, sizeof b, "%d%%", s->top[i].cpu); else b[0] = 0;
+        set(m_topv[i], b);
+    }
+    for (int i = 0; i < MAX_SES; i++) {
+        if (i >= s->n_ses) { lv_obj_add_flag(row[i].row, LV_OBJ_FLAG_HIDDEN); continue; }
+        const ses_t *r = &s->ses[i];
+        lv_obj_remove_flag(row[i].row, LV_OBJ_FLAG_HIDDEN);
+        if (row[i].av.who != r->ai || row[i].av.mood != r->mood) {
+            row[i].av.who = r->ai; row[i].av.mood = r->mood;
+            row[i].av.frame = 7 + i * 3;
+            avatar_draw(&row[i].av);
+        }
+        set(row[i].title, r->title); set(row[i].sub, r->sub);
+        if (r->pct >= 0) { snprintf(b, sizeof b, "%d%%", r->pct); lv_obj_remove_flag(row[i].bar, LV_OBJ_FLAG_HIDDEN); setbar(row[i].bar, r->pct, ACC[r->ai]); }
+        else { lv_obj_add_flag(row[i].bar, LV_OBJ_FLAG_HIDDEN); if (r->ctx_k >= 0) snprintf(b, sizeof b, "%dk", r->ctx_k); else b[0] = 0; }
+        set(row[i].pct, b); tint(row[i].pct, level(r->pct, C_TEXT));
+        set(row[i].st, r->mood == MOOD_WORKING ? "Working" : r->mood == MOOD_WAITING ? "Your turn" : r->age);
+        tint(row[i].st, r->mood == MOOD_WORKING ? ACC[r->ai] : r->mood == MOOD_WAITING ? 0xFFD166 : C_DIM);
+    }
+    if (s->n_ses) lv_obj_add_flag(ses_empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(ses_empty, LV_OBJ_FLAG_HIDDEN);
+    if (!held || lv_tick_elaps(held) > 2500) {
+        held = 0;
+        lv_slider_set_value(c_vol, s->vol, LV_ANIM_OFF); lv_slider_set_value(c_mic, s->mic, LV_ANIM_OFF);
+        snprintf(b, sizeof b, "%d%%", s->vol); set(c_volv, b); snprintf(b, sizeof b, "%d%%", s->mic); set(c_micv, b);
+    }
+    if (s->bri >= 0) { snprintf(b, sizeof b, "%d%%", s->bri); set(c_briv, b); } else set(c_briv, "--");
+    if (!ctl_held || lv_tick_elaps(ctl_held) > 900) {
+        ctl_held = 0;
+        toggle(b_mute, s->mut, "Unmute", "Mute", 0x5A2B24); toggle(b_mm, s->mm, "Mic on", "Mic off", 0x5A2B24);
+        toggle(b_caf, s->caf, "Awake: on", "Keep awake", 0x1F4A3C);
+        set(lv_obj_get_child(c_play, 0), s->mp ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    }
+    set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
+    update_hdr();
+    update_ai_dot();
+}
+
+void ui_init(void (*send_line)(const char *)) {
+    tx = send_line;
+    lv_obj_t *sc = lv_screen_active();
+    lv_obj_remove_style_all(sc);
+    lv_obj_set_style_bg_color(sc, H(C_BG), 0); lv_obj_set_style_bg_opa(sc, 255, 0);
+    lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLLABLE);
+    l_time = text(sc, 20, 6, 100, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    l_date = text(sc, 106, 13, 300, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    l_link = text(sc, 410, 13, 370, &font_20, C_WARN, LV_TEXT_ALIGN_RIGHT, "Waiting for the Mac bridge");
+    b_focus_hdr = button(sc, 570, 8, 126, 30, "Focus 25:00", &font_16, on_focus_hdr, NULL);
+    lv_obj_set_style_bg_color(b_focus_hdr, H(0x3A3222), 0);
+    lv_obj_set_style_radius(b_focus_hdr, 8, 0);
+    tint(lv_obj_get_child(b_focus_hdr, 0), 0xFFD166);
+    lv_obj_add_flag(b_focus_hdr, LV_OBJ_FLAG_HIDDEN);
+    b_sleep = button(sc, 706, 8, 74, 30, "Sleep", &font_16, on_sleep, NULL);
+    lv_obj_set_style_radius(b_sleep, 8, 0);
+    tint(lv_obj_get_child(b_sleep, 0), C_DIM);
+    lv_obj_add_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
+    body = box(sc, 0, 46, 800, 372);
+    for (int i = 0; i < 4; i++) page[i] = box(body, 0, 0, 800, 372);
+    build_ai(page[0]); build_sessions(page[1]); build_mac(page[2]); build_controls(page[3]);
+    for (int i = 0; i < 4; i++) { tabs[i] = button(sc, 20 + i * 192, 424, 184, 48, TAB[i], &font_20, on_tab, (void *)(intptr_t)i); }
+    ai_dot = fill(tabs[0], 110, 20, 8, 8, 0xFFD166, 4);
+    lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
+    toast = fill(sc, 200, 356, 400, 52, 0x262B32, 10);
+    lv_obj_set_style_border_width(toast, 2, 0);
+    lv_obj_t *l = text(toast, 10, 12, 376, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "");
+    (void)l;
+    lv_obj_add_flag(toast, LV_OBJ_FLAG_HIDDEN);
+    toast_timer = lv_timer_create(toast_hide, 2500, NULL); lv_timer_pause(toast_timer);
+    lv_obj_set_style_opa(body, 0, 0);
+    lv_timer_create(animate, 110, NULL); lv_timer_create(focus_tick, 1000, NULL);
+    ui_show(0);
+}

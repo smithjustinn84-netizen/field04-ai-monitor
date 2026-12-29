@@ -1,0 +1,37 @@
+FIELD-04 INSTALLER
+
+This sets up a Mac to run the FIELD-04 desk screen. The Mac needs to be online
+while it installs. You don't need a password.
+
+INSTALL
+1. Double-click the zip to unpack it, if you haven't already. Keep everything
+   in the "FIELD-04 Installer" folder together.
+2. Open Terminal (press Command-Space, type Terminal, press Return).
+3. Type the word bash followed by a space. Don't press Return yet.
+4. Drag "Install FIELD-04.command" from the folder into the Terminal window.
+5. Press Return. If macOS asks whether Terminal may use the folder, allow it.
+6. Plug the board into this Mac by USB. If macOS asks, allow the accessory.
+
+Why not just double-click it? macOS blocks scripts that arrive by AirDrop or
+download unless they come from a registered developer.
+
+AI USAGE LIMITS
+Context and recent chats show up by themselves. For usage limits, this Mac needs:
+  Claude   the "claude" command (Claude Code), signed in
+  Gemini   the "agy" command (Antigravity), signed in
+  Codex    nothing extra; the numbers update when you use Codex
+If you install claude or agy later and the limits don't appear, run the
+installer again.
+
+UPDATE
+Run a newer installer the same way. Your config.json is kept.
+
+REMOVE
+Open "Uninstall FIELD-04.command" in this folder:
+  ~/Library/Application Support/FIELD-04
+(In Finder: Go menu > Go to Folder, then paste that line.)
+
+GOOD TO KNOW
+- macOS may say a background item was added, probably named "python". That is
+  the bridge. Leave it switched on in System Settings > Login Items.
+- If something isn't working, look at ~/Library/Logs/field04-bridge.log

@@ -1,0 +1,42 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "lvgl.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+enum { AI_CLAUDE, AI_CODEX, AI_GEMINI, AI_COUNT };
+enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING };
+#define MAX_SES 7
+#define MAX_TOP 4
+typedef struct {            // -1 means "not known" everywhere
+    int mood, ctx_k, win_k, h5, wk;
+    char status[28], model[24], h5r[12], wkr[12], note[40];
+} ai_t;
+typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
+typedef struct { char name[28]; int cpu; } top_t;
+typedef struct {
+    char time[8], date[24];
+    ai_t ai[AI_COUNT];
+    ses_t ses[MAX_SES]; int n_ses;
+    int cpu, ram, dsk, bat, ac, up, dn;
+    char ramtxt[16];
+    top_t top[MAX_TOP]; int n_top;
+    int vol, mut, mic, mm, bri, caf, mp;
+    char mt[64], ma[48];
+} state_t;
+void ui_init(void (*send_line)(const char *json));
+void ui_set_sleep_cb(void (*cb)(void));
+void ui_update(const state_t *s);
+void ui_link(bool live);              // false greys the data out
+void ui_toast(const char *msg, bool ok);
+void ui_show(int page);
+// avatar.c
+typedef struct { lv_obj_t *canvas; uint16_t *buf; int who, mood, scale; uint32_t bg; bool low; uint32_t frame; } avatar_t;
+#define AV_W 28
+#define AV_H 26
+void avatar_create(avatar_t *a, lv_obj_t *parent, int who, int scale, uint32_t bg);
+void avatar_draw(avatar_t *a);
+#ifdef __cplusplus
+}
+#endif
