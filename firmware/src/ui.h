@@ -12,6 +12,7 @@ enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING };
 typedef struct {            // -1 means "not known" everywhere
     int mood, ctx_k, win_k, h5, wk;
     char status[28], model[24], h5r[12], wkr[12], note[40];
+    int off;                // 1 = not on this Mac, so it isn't shown
 } ai_t;
 typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
 typedef struct { char name[28]; int cpu; } top_t;

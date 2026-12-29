@@ -15,6 +15,7 @@ Where the AI numbers come from (all on this Mac; no login tokens are read):
   Codex   limits and context: the last turn in ~/.codex/sessions, so they update when Codex is used.
   Gemini  limits: `agy usage --json`. Activity: Antigravity's conversation list. Context: each chat's
           own database. That format is undocumented, so an Antigravity update could make it disappear.
+An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
 import ctypes, fcntl, glob, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
 from datetime import datetime, timezone
@@ -29,6 +30,12 @@ HOME = os.path.expanduser("~")
 HERE = os.path.dirname(os.path.abspath(__file__))
 APPS = ["Claude", "ChatGPT", "Antigravity"]  # what each avatar opens
 ALLOWED_APPS = set(APPS)
+NAMES = ["Claude", "Codex", "Gemini"]
+# What shows that an agent is on this Mac: its command, or its app. The ChatGPT app counts only if it has Codex inside.
+# Google's separate Gemini app doesn't count, because the Gemini numbers come from Antigravity.
+COMMANDS = ["claude", "codex", "agy"]
+APP_DIRS = ["/Applications", f"{HOME}/Applications"]
+APP_FILES = [["Claude.app"], ["Codex.app", "ChatGPT.app/Contents/Resources/codex", "ChatGPT.app/Contents/Resources/codex-cli"], ["Antigravity.app"]]
 ASLEEP, IDLE, WAITING, WORKING = range(4)
 NONE, UNKNOWN = -1, -2  # "there is no such limit" and "not known right now"
 USAGE_EVERY = 300
@@ -70,6 +77,10 @@ def run(*argv, timeout=5, **kw):
 def tool(name):
     p = shutil.which(name) or f"{HOME}/.local/bin/{name}"
     return p if os.path.exists(p) else None
+
+
+def installed(i):
+    return bool(tool(COMMANDS[i]) or any(glob.glob(f"{glob.escape(d)}/{f}") for d in APP_DIRS for f in APP_FILES[i]))
 
 
 def clean(s, n):
@@ -545,20 +556,30 @@ class AI:
     def __init__(self):
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
         self.lock = threading.Lock()
+        self.found = [time.monotonic() if installed(i) else -100 for i in range(3)]  # when each agent was last seen; this clock stops while the Mac sleeps
+
+    def present(self, i):
+        """Recent chats count too, for an agent installed somewhere unusual. The minute's grace covers an app being updated."""
+        return bool(self.all[i]) or time.monotonic() - self.found[i] < 60
 
     def scan(self):
         for i, s in enumerate(self.src):
+            if installed(i):
+                self.found[i] = time.monotonic()
             try:
                 ss = s.sessions()
                 with self.lock:
                     self.all[i] = ss
             except Exception as e:
-                log("could not scan", ("Claude", "Codex", "Gemini")[i], repr(e))
+                log("could not scan", NAMES[i], repr(e))
         return {}
 
     def poll(self):
-        for s in (self.src[0], self.src[2]):
-            s.poll()
+        for i in (0, 2):
+            try:
+                self.src[i].poll()
+            except Exception as e:  # trouble with one agent mustn't stop the other
+                log("could not read the limits for", NAMES[i], repr(e))
         return {}
 
     def limit(self, i, key):
@@ -579,6 +600,10 @@ class AI:
         cols = []
         for i in range(3):
             ss = all_ss[i]
+            if not self.present(i):  # "off" hides it; the rest is for boards with firmware older than 1.2
+                cols.append({"off": 1, "m": ASLEEP, "s": "Not installed", "md": "", "c": -1, "w": -1, "n": "",
+                             "h5": NONE, "h5r": "", "wk": NONE, "wkr": ""})
+                continue
             d = {"m": ASLEEP, "s": "No recent chats", "md": "", "c": -1, "w": -1, "n": "context not\navailable" if ss else "no recent\nchats"}
             if ss:
                 working = [s for s in ss if s["m"] == WORKING]

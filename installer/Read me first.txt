@@ -15,6 +15,11 @@ INSTALL
 Why not just double-click it? macOS blocks scripts that arrive by AirDrop or
 download unless they come from a registered developer.
 
+WHICH AI AGENTS IT SHOWS
+You don't need all three. The screen shows only the agents on this Mac: Claude,
+Codex, and Gemini (through Antigravity). One you install later appears by itself.
+Boards with firmware older than 1.2 say "Not installed" instead.
+
 AI USAGE LIMITS
 Context and recent chats show up by themselves. For usage limits, this Mac needs:
   Claude   the "claude" command (Claude Code), signed in

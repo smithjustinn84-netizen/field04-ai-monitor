@@ -33,6 +33,13 @@ int main(void) {
     s.ai[0] = (ai_t){MOOD_WAITING, 372, 400, 96, 88, "Your turn", "Opus 5.6", "12m", "9h", ""}; s.ai[1].mood = MOOD_WORKING; strcpy(s.ai[1].status, "Working");
     s.ai[2].mood = MOOD_IDLE; ui_update(&s); ui_show(0); run(20); ui_toast("Clipboard is plain text", true); save("5-alert.raw");
     ui_link(false); save("6-offline.raw");
+    // every mix of agents missing from the Mac, then all of them back
+    run(100);  // lets the message go away
+    for (int off = 1; off <= 8; off++) {
+        char f[32]; snprintf(f, sizeof f, "8-missing-%d%d%d.raw", off & 1, off >> 1 & 1, off >> 2 & 1);
+        for (int i = 0; i < 3; i++) s.ai[i].off = off >> i & 1;
+        ui_update(&s); save(f);
+    }
     // contact sheet of avatar moods, for review
     lv_obj_clean(lv_screen_active());
     for (int w = 0; w < 3; w++) for (int m = 0; m < 4; m++) for (int k = 0; k < 2; k++) {
