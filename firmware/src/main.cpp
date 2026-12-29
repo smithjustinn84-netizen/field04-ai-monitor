@@ -9,7 +9,7 @@
 #include "ota.h"
 #include "ui.h"
 
-#define FW "field04-ai 1.4"
+#define FW "field04-ai 1.5"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -20,6 +20,7 @@ static volatile int wantPage = -1;
 static volatile uint32_t lastRx;
 static char toastMsg[64]; static bool toastOk; static volatile bool toastNew;
 static bool lit = true, manualSleep = false;
+static volatile int dim = 100; static uint32_t touched;   // night brightness; a touch gives full brightness for a while
 static volatile bool dark;   // the display is off for an update
 
 // ---- CH422G control lines: bit1 touch reset, bit2 backlight, bit3 LCD reset, bit4 SD select.
@@ -57,6 +58,7 @@ static void touchRead(lv_indev_t *, lv_indev_data_t *d) {
         Wire.beginTransmission(gt); Wire.write(0x81); Wire.write(0x4E); Wire.write(0); Wire.endTransmission();
     } else if (down && millis() - seen > 200) down = false;
     if (down && !lit) { manualSleep = false; backlight(true); swallow = true; lastRx = millis(); }  // first touch only wakes the screen
+    if (down) touched = millis() | 1;
     if (!down) swallow = false;
     d->point.x = constrain(x, 0, W - 1); d->point.y = constrain(y, 0, HGT - 1);
     d->state = down && !swallow ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -121,6 +123,7 @@ static void apply(JsonDocument &j) {
     JsonVariantConst c = j["ctl"];
     s.vol = c["vol"] | 0; s.mut = c["mut"] | 0; s.mic = c["mic"] | 0; s.mm = c["mm"] | 0; s.bri = c["bri"] | -1; s.caf = c["caf"] | 0; s.mp = c["mp"] | 0;
     str(s.mt, c["mt"]); str(s.ma, c["ma"]);
+    dim = constrain((int)(j["dim"] | 100), 0, 100);
     JsonVariantConst l = j["al"];
     s.al_id = l["id"] | 0; s.al_ai = constrain((int)(l["a"] | 0), 0, AI_COUNT - 1); s.al_ask = l["k"] | 0; str(s.al_title, l["t"]);
     xSemaphoreTake(stLock, portMAX_DELAY);
@@ -211,9 +214,13 @@ void loop() {
         if (f) s = shared;
         strlcpy(m, toastMsg, sizeof m); fresh = false; toastNew = false;
         xSemaphoreGive(stLock);
-        if (f) { ui_update(&s); quiet = millis(); if (!manualSleep) backlight(true); }
+        if (f) { ui_update(&s); quiet = millis(); }
         if (t) ui_toast(m, ok);
     }
+    if (touched && millis() - touched > 20000) touched = 0;
+    int level = touched ? 100 : dim;
+    if (level) ui_dim(level);
+    if (quiet && millis() - quiet < 6000) backlight(!manualSleep && level);
     if (quiet && millis() - quiet > 6000) ui_link(false);
     if (quiet && millis() - max(quiet, (uint32_t)lastRx) > 10 * 60000UL) backlight(false);   // Mac asleep or bridge stopped
     if (wantPage >= 0) { ui_show(wantPage); wantPage = -1; }

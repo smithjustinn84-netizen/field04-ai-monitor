@@ -43,6 +43,7 @@ int main(void) {
     for (int i = 0; i < 3; i++) s.ai[i].off = 0;
     s.al_id = 1; s.al_ai = 0; s.al_ask = 1; strcpy(s.al_title, "Add a settings page"); ui_update(&s); run(6); save("10-alert-ask.raw");
     s.al_id = 2; s.al_ai = 1; s.al_ask = 0; strcpy(s.al_title, "Fix the search box on the settings page, then tidy the menus"); ui_update(&s); ui_show(1); run(6); save("11-alert-done.raw");
+    ui_show(0); ui_dim(40); save("13-night.raw"); ui_dim(100);
     s.al_id = 0; ui_update(&s); save("12-alert-over.raw");
     // contact sheet of avatar moods, for review
     lv_obj_clean(lv_screen_active());
