@@ -145,6 +145,6 @@ installer/release.sh v1.0.1
 
 It builds the installer and publishes it as a GitHub release. The install line and download link always use the latest release.
 
-## Credits
+## License
 
-The Barlow font is under the [SIL Open Font License](firmware/fonts/OFL.txt).
+The code is under the [MIT License](LICENSE). The Barlow font is under the [SIL Open Font License](firmware/fonts/OFL.txt).
