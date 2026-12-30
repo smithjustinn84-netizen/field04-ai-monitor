@@ -58,10 +58,11 @@ void emote(int who, int what, int t) {
     int d = a.x > 350 ? -1 : a.x < 50 ? 1 : a.av->direction;
     int x = a.x + d * 28, y = LV_MAX(58, a.y - 49 - LV_MIN(4, t));
     // A tiny outlined speech puff with a pointed tail.
-    int w = what == DOTS ? 15 : 12;
+    bool model = what == PORTRAIT && show.body[show.gag.to].av->role;
+    int w = model ? 17 : what == DOTS ? 15 : 12;
     for (int i = 0; i < 2; i++) {
         unsigned c = i ? CREAM : INK;
-        int dx = w - 2 * i, dy = 12 - 2 * i;
+        int dx = w - 2 * i, dy = (model ? 16 : 12) - 2 * i;
         paint(x - dx, y - dy + 4, 2 * dx + 1, 2 * dy - 7, c);
         paint(x - dx + 4, y - dy, 2 * dx - 7, 2 * dy + 1, c);
         paint(x - dx + 2, y - dy + 2, 2 * dx - 3, 2 * dy - 3, c);
@@ -96,6 +97,16 @@ void emote(int who, int what, int t) {
         disc(x, y - 2, 4, GOLD);
         paint(x - 2, y + 4, 5, 2, INK);
         paint(x - 2, y - 4, 3, 3, CREAM);
+    } else if (model) {
+        avatar_t copy = *show.body[show.gag.to].av;
+        copy.pose = POSE_NORMAL;
+        copy.frame = 4;
+        const avatar_tile_t *tile = avatar_tile(&copy);
+        for (int j = 0; j < AV_H; j++)
+            for (int i = 0; i < AV_W; i++) {
+                unsigned c = tile->data[j][i];
+                if (c != UINT32_MAX) paint(x - AV_W / 2 + i, y - AV_H / 2 + j, 1, 1, c);
+            }
     } else if (what == PORTRAIT) {
         // The culprit's face in a thought bubble connects the two scenes.
         static const char *const mugshots[] = {"2.......2"
@@ -305,14 +316,14 @@ void bubbles(int x, int y, int t) {
 
 void act(int who, int pose, int dir, int t, int dx, int dy) {
     player_t *a = &show.body[who];
-    a->x = DESK_X(who) + dx;
+    a->x = actor_home(who) + dx;
     a->y = 129 + dy;
     a->av->pose = pose;
     a->av->direction = dir;
     a->av->beat = LV_MAX(0, t);
 }
 static bool sipping(void) {
-    return !show.gag.kind && !(show.absent & SEAT(FOX)) && show.body[FOX].av->mood == MOOD_IDLE &&
+    return !show.gag.kind && !(show.absent & SEAT(FOX)) && !show.body[FOX].av->role && show.body[FOX].av->mood == MOOD_IDLE &&
            (show.frame + 29) % 107 < 22;
 }
 static bool typing(int who) {
@@ -335,7 +346,9 @@ void atmosphere(void) {
         }
     }
     shadow(119, 167, 11);
-    if (show.gag.kind != COFFEE && show.gag.kind != COFFEE_TRUCE && show.gag.kind != QUIT && !sipping())
+    bool floating_mug = show.gag.kind == ZERO_G && show.gag.to == FOX && !show.body[FOX].av->role;
+    if (!floating_mug && show.gag.kind != COFFEE && show.gag.kind != COFFEE_TRUCE && show.gag.kind != QUIT &&
+        show.gag.kind != ROCKET_FUEL && !sipping())
         coffee_cup(119, 159, show.frame % 15);
 }
 
@@ -364,7 +377,7 @@ bool sketch_smooth(prank_t p, int t) {
     case LASER:
         return t >= 8 && t < 40;
     default:
-        return false;
+        return is_signature(p.kind) && guest_smooth(p.kind, t);
     }
 }
 role_t preview_role(int preview, int column) {
@@ -400,7 +413,40 @@ static void guest_window(int preview, uint32_t frame) {
     }
 }
 
-void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent, int preview) {
+// The preview borrows the prop renderer and its shared sprite tile only.
+// The working cast, hit targets and saved scores are left untouched.
+static void preview_scene(const gallery_t *g, int half) {
+    paint(0, 0, ROOM_W, 89, 0x17152d);
+    paint(79, 0, 242, 86, 0x2d254c);
+    for (int i = 0; i < 18; i++) {
+        int x = 84 + (37 * i) % 231, y = 4 + (13 * i) % 61;
+        if ((i + show.frame / 4) % 7 == 0) star(x, y, 2, GOLD);
+        else paint(x, y, 1, 1, 0x886d9d);
+    }
+    for (int i = 0; i < 2; i++) {
+        int x = i ? 321 : 0;
+        paint(x + 5, 3, 69, 16, 0x473453);
+        paint(x + 5, 60, 69, 21, i ? 0x34536b : 0x693454);
+        for (int j = 0; j < 4; j++)
+            paint(i ? 312 + j * 2 : 79 + j * 2, 0, 2, 83, j % 2 ? 0x883257 : 0xb74759);
+        paint(x + 5, 48, 69, 1, 0x60476c);
+    }
+    paint(79, 82, 242, 4, 0xaa5258);
+    paint(0, 86, ROOM_W, 1, 0xffb76c);
+    sketch_t live = show;
+    avatar_t cast[AI_COUNT] = {0};
+    show = (sketch_t){.mini = true, .gag = g->cue, .t = g->beat, .sub = g->beat * 2 + half, .frame = live.frame};
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (!(g->cue.cast & SEAT(i))) continue;
+        cast[i] = (avatar_t){.who = i, .role = i == g->partner ? REGULAR : g->role, .mood = MOOD_IDLE,
+                             .frame = live.frame + 11 * i, .bg = UINT32_MAX};
+        show.body[i].av = &cast[i];
+    }
+    guest_sketch();
+    show = live;
+}
+void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent,
+                 const gallery_t *gallery) {
     show = (sketch_t){.gag = p, .t = beat, .sub = beat * 2 + half, .frame = frame, .absent = absent};
     for (int i = 0; i < AI_COUNT; i++) {
         show.body[i].av = &actors[i];
@@ -439,10 +485,12 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
         group_sketch();
         break;
     default:
-        desk_sketch();
+        if (is_signature(p.kind)) guest_sketch();
+        else desk_sketch();
         break;
     }
     if (p.payback && beat < 8) emote(p.from, PORTRAIT, beat);
-    if (preview) guest_window(preview, frame);
+    if (gallery->cue.kind) preview_scene(gallery, half);
+    else if (gallery->page) guest_window(gallery->page, frame);
     stage_present();
 }

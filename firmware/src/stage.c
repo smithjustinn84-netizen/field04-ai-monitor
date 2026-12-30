@@ -91,6 +91,18 @@ static void stage_begin(void) {
 }
 
 void paint(int x, int y, int w, int h, unsigned color) {
+    if (show.mini) {
+        // Fit the same choreography above the live avatars. Each 3x3
+        // character pixel becomes an exact 2x2 block. Keep fine ink.
+        if (w <= 0 || h <= 0) return;
+        int left = 67 + 2 * x / 3, top = 2 * (y - 43) / 3;
+        int end = LV_MAX(left + 1, 67 + 2 * (x + w) / 3);
+        int bottom = LV_MAX(top + 1, 2 * (y + h - 43) / 3);
+        x = LV_MAX(79, left);
+        y = top;
+        w = LV_MIN(321, end) - x;
+        h = LV_MIN(86, bottom) - y;
+    }
     int right = LV_MIN(ROOM_W, x + w), bottom = LV_MIN(STAGE_H, y + h);
     x = LV_MAX(x, 0);
     y = LV_MAX(y, 0);
@@ -120,6 +132,27 @@ static void erase(int x, int y, int w, int h) {
     }
 }
 
+// Rotate around the centre of the sprite. A quarter turn tucks one
+// column under each edge of the tile. Keep the planted feet for a squash.
+static const uint32_t *actor_row(const avatar_tile_t *tile, player_t a, int y, uint32_t row[AV_W]) {
+    if (!a.turn && !a.squash) return tile->data[y];
+    int v = (y - a.squash) * (AV_H - 1) / (AV_H - 1 - a.squash);
+    for (int x = 0; x < AV_W; x++) {
+        int u = x, j = v;
+        if (a.turn == 1) {
+            u = v + 1;
+            j = AV_H - x;
+        } else if (a.turn == 2) {
+            u = AV_W - 1 - x;
+            j = AV_H - 1 - v;
+        } else if (a.turn == 3) {
+            u = AV_W - 2 - v;
+            j = x - 1;
+        }
+        row[x] = v < 0 || (unsigned)j >= AV_H ? UINT32_MAX : tile->data[j][u];
+    }
+    return row;
+}
 static void prepare_actor(int i) {
     cached_t *old = &cache[i];
     player_t a = show.body[i];
@@ -128,18 +161,20 @@ static void prepare_actor(int i) {
     if (old->valid && moved) erase(old->x, old->y, 3 * AV_W, 3 * AV_H);
     const avatar_tile_t *tile = avatar_tile(a.av);
     for (int j = 0; j < AV_H; j++) {
-        size_t len = sizeof tile->data[j];
-        if (!moved && !memcmp(tile->data[j], old->tile.data[j], len)) continue;
+        uint32_t row[AV_W];
+        const uint32_t *src = actor_row(tile, a, j, row);
+        size_t len = sizeof row;
+        if (!moved && !memcmp(src, old->tile.data[j], len)) continue;
         if (!moved) {
             int first = 0, last = AV_W - 1;
-            while (tile->data[j][first] == old->tile.data[j][first])
+            while (src[first] == old->tile.data[j][first])
                 first++;
-            while (tile->data[j][last] == old->tile.data[j][last])
+            while (src[last] == old->tile.data[j][last])
                 last--;
             int left = a.mirror ? AV_W - 1 - last : first;
             erase(x + 3 * left, y + 3 * j, 3 * (last - first + 1), 3);
         }
-        memcpy(old->tile.data[j], tile->data[j], len);
+        memcpy(old->tile.data[j], src, len);
     }
     old->x = x;
     old->y = y;
@@ -176,6 +211,20 @@ static void stamp_actor(int i) {
     }
 }
 void cast(void) {
+    if (show.mini) {
+        for (int i = 0; i < AI_COUNT; i++) {
+            if (!(show.gag.cast & SEAT(i))) continue;
+            player_t a = show.body[i];
+            const avatar_tile_t *tile = avatar_tile(a.av);
+            for (int j = 0; j < AV_H; j++) {
+                uint32_t row[AV_W];
+                const uint32_t *src = actor_row(tile, a, j, row);
+                for (int k = 0; k < AV_W; k++)
+                    if (src[k] != UINT32_MAX) paint(a.x - 42 + k * 3, a.y - 39 + j * 3, 3, 3, src[k]);
+            }
+        }
+        return;
+    }
     stage_begin();
     for (int i = 0; i < AI_COUNT; i++)
         if (!(show.absent & SEAT(i))) prepare_actor(i);

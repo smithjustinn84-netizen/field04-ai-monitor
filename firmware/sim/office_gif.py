@@ -1,4 +1,4 @@
-"""Render the real panel animations. Pass --reel to export all the office scenes."""
+"""Render the real panel animations. Use --reel or --duets for sets of scenes."""
 import argparse
 import os
 import subprocess
@@ -13,6 +13,10 @@ SCENES = (
     "coffee", "fishing", "laser", "bubble", "sticky-note", "snack", "unplugged",
     "tickle", "paper-war", "boss", "rave", "photocopier", "conspiracy", "resignation",
     "catch", "duck", "air-mail", "bubble-fox", "launcher",
+)
+DUETS = (
+    "sonnet", "neon", "fable", "opus", "carbon", "astra", "sol", "visitor",
+    "claude", "codex", "gemini", "guest-theatre", "guest-payback",
 )
 
 
@@ -46,12 +50,17 @@ def encode(paths, output):
                    loop=0, optimize=False)
 
 
-def render(sim, output, reel=False):
+def render(sim, output, reel=False, duets=False):
     output = Path(output)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        mode = "FIELD04_REEL" if reel else "FIELD04_OFFICE"
+        mode = "FIELD04_DUETS" if duets else "FIELD04_REEL" if reel else "FIELD04_OFFICE"
         subprocess.run([str(Path(sim).resolve())], env={**os.environ, mode: "1"}, cwd=tmp, check=True)
+        if duets:
+            output.mkdir(parents=True, exist_ok=True)
+            for name, path in zip(DUETS, sorted(folder.glob("duet-*.rgb565")), strict=True):
+                encode([path], output / (name + ".gif"))
+            return
         if not reel:
             encode([folder / "office.rgb565"], output)
             return
@@ -65,6 +74,8 @@ def render(sim, output, reel=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sim")
-    parser.add_argument("output", help="GIF path, or an output directory for --reel")
-    parser.add_argument("--reel", action="store_true")
+    parser.add_argument("output", help="GIF path, or an output directory for --reel or --duets")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reel", action="store_true")
+    mode.add_argument("--duets", action="store_true")
     render(**vars(parser.parse_args()))

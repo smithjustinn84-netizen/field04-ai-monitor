@@ -10,15 +10,20 @@ typedef struct {
     avatar_t *av;
     int x, y;
     bool mirror;
+    uint8_t turn, squash; // quarter turns, then rows compressed up from the feet
 } player_t;
 typedef struct {
     prank_t gag;
     int t, sub, absent;
+    bool mini; // the clock's preview stage, drawn above the real desks
     int pilot_x, pilot_y; // The masked saucer and its foreground hearts share a position.
     uint32_t frame;
     player_t body[AI_COUNT];
 } sketch_t;
 extern sketch_t show;
+static inline int actor_home(int who) {
+    return show.mini ? (show.body[who].av->role ? 94 : 306) : DESK_X(who);
+}
 
 int lerp(int a, int b, int t, int span);
 int arc(int height, int t, int span);
@@ -46,3 +51,5 @@ void group_sketch(void);
 void plane_sketch(void);
 
 void story_sketch(void);
+void guest_sketch(void);
+bool guest_smooth(gag_t kind, int beat);

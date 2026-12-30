@@ -7,6 +7,12 @@ const cue_t cues[SCENE_COUNT] = {
     [TICKLE] = {"Achoo!", 55, 20},        [WAR] = {"Paper war", 76, 20},      [BOSS] = {"On break", 52, 25},
     [RAVE] = {"Night shift", 69, 16},     [COPIER] = {"Photocopy", 62, 28},   [PLOT] = {"In cahoots", 58, 39},
     [QUIT] = {"I quit!", 72, 18},         [LAUNCHER] = {"Payback!", 80, 39},
+    [INKOGNITO] = {"Inkognito", 64, 21},    [STATIC_CLING] = {"Static cling", 60, 17},
+    [FROG_PRINCE] = {"Frog prince", 70, 23}, [MAESTRO] = {"Maestro", 68, 20},
+    [POPCORN] = {"Popcorn!", 66, 24},       [ZERO_G] = {"Zero gravity", 68, 21},
+    [FLOWER_POWER] = {"Flower power", 74, 24}, [COPYCAT] = {"Copycat", 69, 20},
+    [ROCKET_FUEL] = {"Rocket fuel", 63, 23}, [AUTO_PAT] = {"Auto-pat", 62, 24},
+    [DUCK_DROP] = {"Duck drop", 70, 28},
     [KEYBOARD_CAT] = {"Keyboard cat", 78, -1},
     [COFFEE_TRUCE] = {"Coffee truce", 82, -1},
     [SIGNAL_HOME] = {"Signal from home", 82, -1},
@@ -77,24 +83,70 @@ static prank_t toss(mischief_t *m, int eligible) {
         p.outcome = CATCH;
     return p;
 }
-prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only, gag_t previous) {
-    // Visitors can throw planes, dance and join the group jokes. No one
-    // inherits the desk owner's grudges or needs the owner's special props.
+// Each character brings their own props. A visiting fox at desk 2 is
+// still a poet, never an alien. Regulars use these moves only with guests.
+gag_t signature_of(role_t role, int desk) {
+    static const gag_t moves[ROLE_COUNT] = {
+        [SONNET] = INKOGNITO, [NEON] = STATIC_CLING,  [FABLE] = FROG_PRINCE, [OPUS] = MAESTRO,
+        [CARBON] = POPCORN,   [ASTRA] = ZERO_G,        [SOL] = FLOWER_POWER,  [VISITOR] = COPYCAT};
+    static const gag_t replies[] = {[AI_CLAUDE] = ROCKET_FUEL, [AI_CODEX] = AUTO_PAT, [AI_GEMINI] = DUCK_DROP};
+    return role ? moves[role] : replies[desk];
+}
+bool fits_pair(prank_t p, const avatar_t actors[AI_COUNT]) {
+    int a = p.from, b = p.to;
+    return (unsigned)a < AI_COUNT && (unsigned)b < AI_COUNT && a != b && p.cast == (SEAT(a) | SEAT(b)) &&
+           (actors[a].role || actors[b].role) && p.kind == signature_of(actors[a].role, a);
+}
+static bool recent(const mischief_t *m, gag_t k) {
+    return m->last[0] == k || m->last[1] == k;
+}
+prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only,
+                       const avatar_t actors[AI_COUNT], int requested) {
     if (__builtin_popcount((unsigned)eligible) < 2) return (prank_t){0};
+    if (plane_only) return toss(m, eligible);
+
+    // A long press explicitly calls that character. Otherwise rotate the
+    // leads, favor mixed duos, and occasionally settle an old score.
+    prank_t lead = {0}, reply = {0};
+    int total = 0, best = -1;
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (!(eligible & SEAT(i)) || (requested >= 0 && requested != i)) continue;
+        gag_t k = signature_of(actors[i].role, i);
+        if (requested < 0 && recent(m, k)) continue;
+        for (int j = 0; j < AI_COUNT; j++) {
+            if (i == j || !(eligible & SEAT(j)) || (!actors[i].role && !actors[j].role)) continue;
+            grudge_t g = m->owes[i][j];
+            if (g.cause && g.age >= g.delay) {
+                int score = 8 * g.age + roll(m, 8);
+                if (score > best) {
+                    reply = pair(k, i, j);
+                    reply.payback = true;
+                    best = score;
+                }
+            }
+            if (g.cause && requested < 0) continue;
+            int weight = !actors[j].role ? 7 : !actors[i].role ? 4 : 2;
+            total += weight;
+            if ((int)roll(m, total) < weight) lead = pair(k, i, j);
+        }
+    }
+    if (reply.kind && (requested >= 0 || !lead.kind || (int)roll(m, 100) < 35 + best / 2)) return reply;
+    if (requested >= 0 || (lead.kind && (!m->last[0] || roll(m, 100) < 78))) return lead;
+
+    // Keep shared mischief in the rotation even with only two desks.
+    gag_t options[] = {PLANE, BOSS, RAVE, WAR, PLOT};
+    unsigned count = 0;
+    for (size_t i = 0; i < sizeof options / sizeof *options; i++) {
+        gag_t k = options[i];
+        if (recent(m, k) || (k == RAVE && !night) || ((k == WAR || k == PLOT) && eligible != 7)) continue;
+        options[count++] = k;
+    }
+    if (!count && lead.kind) return lead;
     prank_t p = toss(m, eligible);
-    if (!plane_only) {
-        gag_t options[] = {PLANE, BOSS, RAVE, WAR, PLOT};
-        unsigned count = 0;
-        for (size_t i = 0; i < sizeof options / sizeof *options; i++) {
-            gag_t k = options[i];
-            if (k == previous || (k == RAVE && !night) || ((k == WAR || k == PLOT) && eligible != 7)) continue;
-            options[count++] = k;
-        }
-        p.kind = options[roll(m, count)];
-        if (p.kind != PLANE) {
-            p.cast = eligible;
-            p.outcome = BONK;
-        }
+    p.kind = count ? options[roll(m, count)] : m->last[0] == PLANE ? BOSS : PLANE;
+    if (p.kind != PLANE) {
+        p.cast = eligible;
+        p.outcome = BONK;
     }
     return p;
 }
@@ -153,7 +205,7 @@ prank_t choose_prank(mischief_t *m, int eligible, bool night, bool plane_only) {
     int partner = pick(m, eligible & ~SEAT(alien));
     // Weight kinds, not permutations, so a flexible scene doesn't drown
     // out a character's particular habit. Only the eligible cast is drawn.
-    prank_t pool[GAG_COUNT] = {
+    prank_t pool[LAUNCHER + 1] = {
         [PLANE] = toss(m, eligible),
         [COFFEE] = pair(COFFEE, bot, fox),
         [FISHING] = pair(FISHING, alien, bot),
@@ -207,7 +259,7 @@ void remember_prank(mischief_t *m, prank_t p) {
         return; // Settled. Revenge cannot create a new debt.
     }
     if (p.kind == PLANE && p.outcome == CATCH) return;
-    if (p.kind >= PLANE && p.kind <= TICKLE) {
+    if ((p.kind >= PLANE && p.kind <= TICKLE) || is_signature(p.kind)) {
         int victim = p.outcome == DUCK ? 3 - p.from - p.to : p.to;
         wronged(m, victim, p.from, p.kind);
     } else if (p.kind == PLOT) {

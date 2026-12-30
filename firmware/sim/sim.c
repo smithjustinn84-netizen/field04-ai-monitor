@@ -64,6 +64,7 @@ static void motion(state_t s) {
 #include "check_threads.h"
 #include "check_meters.h"
 #include "check_guests.h"
+#include "check_duets.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -164,6 +165,12 @@ static void office_demo(state_t s) {
     check_guest_desks();
     check_gallery();
     check_stories();
+    check_duets();
+    check_auditions();
+    check_visit_interruptions();
+    check_duet_controls();
+    check_duet_reels();
+    check_duet_matrix();
     lv_indev_delete(in);
 }
 static void check_room_coverage(void) {
@@ -179,6 +186,7 @@ static void check_room_coverage(void) {
 }
 int main(void) {
     check_director();
+    check_visit_director();
     check_room_coverage();
     lv_init(); lv_tick_set_cb(tick);
     lv_display_t *d = lv_display_create(800, 480);

@@ -20,6 +20,17 @@ typedef enum {
     PLOT,
     QUIT,
     LAUNCHER,
+    INKOGNITO,
+    STATIC_CLING,
+    FROG_PRINCE,
+    MAESTRO,
+    POPCORN,
+    ZERO_G,
+    FLOWER_POWER,
+    COPYCAT,
+    ROCKET_FUEL,
+    AUTO_PAT,
+    DUCK_DROP,
     GAG_COUNT,
     KEYBOARD_CAT = GAG_COUNT,
     COFFEE_TRUCE,
@@ -49,11 +60,15 @@ typedef struct {
 extern const cue_t cues[SCENE_COUNT];
 
 #define SEAT(i) (1 << (i))
+static inline bool is_signature(gag_t k) { return k >= INKOGNITO && k < GAG_COUNT; }
 int prank_impact(prank_t p);
 int prank_duration(prank_t p);
 uint32_t next_delay(mischief_t *m);
 prank_t choose_prank(mischief_t *m, int eligible, bool night, bool plane_only);
-prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only, gag_t previous);
+gag_t signature_of(role_t role, int desk);
+bool fits_pair(prank_t p, const avatar_t actors[AI_COUNT]);
+prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only,
+                       const avatar_t actors[AI_COUNT], int requested);
 prank_t next_story(int regulars, bool night, gag_t after);
 void remember_prank(mischief_t *m, prank_t p);
 bool can_play(prank_t p, int eligible, bool night);

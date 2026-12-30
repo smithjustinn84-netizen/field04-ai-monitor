@@ -142,7 +142,7 @@ static void check_guest_desks(void) {
     for (int n = 0; n < 10; n++) {
         office_play(n == 0);
         prank_t p = office_current();
-        assert(p.kind == PLANE || p.kind == PLOT || p.kind == BOSS || p.kind == WAR);
+        assert(p.kind == PLANE || p.kind == PLOT || p.kind == BOSS || p.kind == WAR || is_signature(p.kind));
         for (int j = 0; j < prank_duration(p); j++) {
             if (j % 11 == 0) check_pixels();
             if (!n && film) {
@@ -193,9 +193,16 @@ static void check_gallery(void) {
         check_pixels();
         uint32_t old[4];
         for (int i = 0; i < 4; i++) old[i] = patch_hash(40 + 200 * i, 41, 120, 106);
-        record_beats(film, 13);
+        // A single endpoint can coincide with the original pose after a
+        // blink or a bounce. Look for movement over the whole interval.
+        unsigned moving = 0;
+        for (int tick = 0; tick < 13; tick++) {
+            record_beats(film, 1);
+            for (int i = 0; i < 4; i++)
+                if (old[i] != patch_hash(40 + 200 * i, 41, 120, 106)) moving |= 1u << i;
+        }
         sky_frame(page ? "cast-two.raw" : "cast-one.raw");
-        for (int i = 0; i < 4; i++) assert(old[i] != patch_hash(40 + 200 * i, 41, 120, 106));
+        assert(moving == 15);
         assert(plaques == patch_hash(0, 360, 800, 32));
         record_beats(film, 12);
         if (!page) tap(60, 25, "");

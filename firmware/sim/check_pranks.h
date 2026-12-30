@@ -41,7 +41,7 @@ static void check_director(void) {
                 counts[p.kind]++;
             }
         }
-    for (int k = 1; k < GAG_COUNT; k++)
+    for (int k = 1; k <= LAUNCHER; k++)
         assert(counts[k] > 0);
     assert(replies > 500 && replies < 40000 && directions == 0xee && outcomes == 7);
     assert(shortest < 45020 && longest > 119980);

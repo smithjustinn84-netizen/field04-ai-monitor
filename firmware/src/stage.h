@@ -19,7 +19,13 @@ void stage_meter(int seat, int provider, int slot, int pct, int phase);
 size_t stage_bytes(void);
 void paint(int x, int y, int w, int h, unsigned color);
 void stage_present(void);
-void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent, int preview);
+typedef struct {
+    int page, partner, beat;
+    role_t role;
+    prank_t cue;
+} gallery_t;
+void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent,
+                 const gallery_t *gallery);
 enum { PREVIEW_COLS = 4 };
 role_t preview_role(int preview, int column);
 bool sketch_smooth(prank_t p, int beat);
@@ -32,5 +38,7 @@ void office_in_between(void);
 void office_repaint(void);
 prank_t office_current(void);
 const mischief_t *office_history(void);
+const mischief_t *office_visit_history(void);
+const gallery_t *office_gallery(void);
 int office_beat(void);
 #endif

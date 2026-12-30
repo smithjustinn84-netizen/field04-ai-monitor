@@ -17,6 +17,10 @@ static const unsigned accent[] = {0xffab75, 0x69f3c0, 0xc1b6ff};
 static lv_obj_t *scene, *clock_label, *status[3], *arrow[3], *toss, *play, *caption;
 static lv_obj_t *nameplate[AI_COUNT], *shared_unit[AI_COUNT], *shared_name[AI_COUNT];
 static int guests, provider[AI_COUNT], routes[AI_COUNT], pressed_route, regulars;
+// A long LVGL label can elide its text. Compare the unabridged wire name.
+static char model_names[AI_COUNT][sizeof(((office_seat_t *)0)->name)];
+static int pressed_page;
+static gag_t pressed_cue;
 static struct {
     lv_obj_t *unit, *value;
     int pct, phase;
@@ -28,14 +32,14 @@ static uint32_t frame, last, delay_ms;
 static uint32_t ambient;
 static bool paused;
 static lv_obj_t *dashboard_body;
-static mischief_t book;
+static mischief_t book, visit;
 static prank_t prank;
 static lv_timer_t *glide;
-static gag_t previous_visit, previous_story, manual_story;
-static bool story_played, clock_pressed, clock_held;
-static int preview;
+static gag_t previous_story, manual_story;
+static bool story_played, clock_pressed, hold_handled;
+static gallery_t gallery;
 static uint32_t preview_start;
-static lv_obj_t *cast_list, *cast_title, *cast_names[PREVIEW_COLS];
+static lv_obj_t *cast_list, *cast_title, *cast_next, *cast_done, *cast_names[PREVIEW_COLS], *cast_move;
 
 static void visible(lv_obj_t *obj, bool yes) {
     if (yes != lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
@@ -121,16 +125,19 @@ static bool ready(void) {
 static void controls(void) {
     bool caught = prank.kind == BOSS && beat >= cues[BOSS].impact;
     bool story = prank.kind >= KEYBOARD_CAT;
-    visible(toss, !preview && ready() && !prank.kind);
-    visible(play, !preview && (story || (ready() && !caught)));
+    visible(toss, !gallery.page && ready() && !prank.kind);
+    visible(play, !gallery.page && (story || (ready() && !caught)));
     visible(caption, prank.kind != QUIET);
     update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : "Prank");
-    if (prank.kind)
-        update_label(caption, caught ? "Hard at work" : prank.payback ? "Payback!" : cues[prank.kind].caption);
+    bool recall = prank.payback && (!is_signature(prank.kind) || beat < 9);
+    if (prank.kind) update_label(caption, caught ? "Hard at work" : recall ? "Payback!" : cues[prank.kind].caption);
+}
+static bool in_motion(void) {
+    return gallery.cue.kind ? sketch_smooth(gallery.cue, gallery.beat) : sketch_smooth(prank, beat);
 }
 static void halfway(lv_timer_t *timer) {
     lv_timer_pause(timer);
-    if (active && sketch_smooth(prank, beat)) draw_sketch(prank, beat, 1, frame, actors, absent, 0);
+    if (active && in_motion()) draw_sketch(prank, beat, 1, frame, actors, absent, &gallery);
 }
 static void render(void) {
     bool party = prank.kind == RAVE && beat >= 6 && beat < cues[RAVE].duration - 6;
@@ -144,28 +151,63 @@ static void render(void) {
     draw_meters(reset);
     // Time the next half-beat from the start of this drawing. Complex
     // poses otherwise push the plane into the following character frame.
-    if (sketch_smooth(prank, beat)) {
+    if (in_motion()) {
         lv_timer_reset(glide);
         lv_timer_resume(glide);
     } else
         lv_timer_pause(glide);
-    draw_sketch(prank, beat, 0, frame, actors, absent, preview);
+    draw_sketch(prank, beat, 0, frame, actors, absent, &gallery);
 }
 static void cast_page(int page) {
-    preview = page;
+    gallery = (gallery_t){.page = page};
     visible(cast_list, page != 0);
     visible(clock_label, !page);
     if (!page) return;
     preview_start = lv_tick_get();
-    update_label(cast_title, page == 1 ? "Guest preview   ·   1 of 2" : "Guest preview   ·   2 of 2");
+    update_label(cast_title, page == 1 ? "Tap a guest to play   ·   1 of 2" : "Tap a guest to play   ·   2 of 2");
+    update_label(cast_next, "Next >");
+    visible(cast_move, false);
+    lv_obj_set_pos(cast_title, 195, 6);
+    lv_obj_set_pos(cast_next, 11, 6);
+    lv_obj_set_pos(cast_done, 687, 6);
+    lv_obj_set_width(cast_title, 410);
+    lv_obj_set_style_text_font(cast_title, &font_20, 0);
     for (int i = 0; i < PREVIEW_COLS; i++) {
         role_t role = preview_role(page, i);
+        lv_obj_set_pos(cast_names[i], 6 + i * 200, 147);
         update_label(cast_names[i], role == VISITOR ? "Other models" : role_name(role));
         tint(cast_names[i], role_accent(role));
     }
 }
+static void audition(role_t role, int partner, bool reply) {
+    int guest = (partner + 1) % AI_COUNT;
+    gallery.partner = partner;
+    gallery.role = role;
+    gallery.beat = 0;
+    gallery.cue = (prank_t){.kind = signature_of(reply ? REGULAR : role, partner),
+                            .from = reply ? partner : guest, .to = reply ? guest : partner,
+                            .cast = SEAT(partner) | SEAT(guest)};
+    preview_start = lv_tick_get();
+    update_label(cast_next, "< Cast");
+    lv_obj_set_pos(cast_next, 28, 10);
+    lv_obj_set_pos(cast_done, 670, 10);
+    update_label(cast_title, "Preview");
+    lv_obj_set_style_text_font(cast_title, &font_16, 0);
+    lv_obj_set_width(cast_title, 150);
+    lv_obj_set_pos(cast_title, 4, 43);
+    update_label(cast_move, cues[gallery.cue.kind].caption);
+    visible(cast_move, true);
+    char choose[16];
+    snprintf(choose, sizeof choose, "%s >", names[partner]);
+    const char *labels[] = {role_name(role), "Replay", choose, reply ? "Swap" : "Reply"};
+    for (int i = 0; i < PREVIEW_COLS; i++) {
+        lv_obj_set_pos(cast_names[i], (i < 2 ? 79 : 721) - 94, i % 2 ? 128 : 68);
+        update_label(cast_names[i], labels[i]);
+        tint(cast_names[i], i % 2 ? 0xffefd4 : i ? accent[partner] : role_accent(role));
+    }
+}
 static void rest(void) {
-    if (preview) cast_page(0);
+    if (gallery.page) cast_page(0);
     prank = (prank_t){0};
     beat = -1;
     last = lv_tick_get();
@@ -176,31 +218,32 @@ static void rest(void) {
 }
 static void begin(prank_t p) {
     int allowed = p.kind >= KEYBOARD_CAT ? regulars : eligible;
-    if (!active || preview || !can_play(p, allowed, lighting == 2)) return;
+    if (!active || gallery.page || !can_play(p, allowed, lighting == 2)) return;
+    if (is_signature(p.kind) && (!guests || !fits_pair(p, actors))) return;
     if (p.kind >= KEYBOARD_CAT) {
         previous_story = p.kind;
         story_played = true;
-    } else if (guests) previous_visit = p.kind;
+    }
     prank = p;
     beat = 0;
     controls();
     render();
 }
 void office_play(bool plane_only) {
-    if (!active || preview || prank.kind || !ready()) return;
-    begin(guests ? visiting_prank(&book, eligible, lighting == 2, plane_only, previous_visit)
+    if (!active || gallery.page || prank.kind || !ready()) return;
+    begin(guests ? visiting_prank(&visit, eligible, lighting == 2, plane_only, actors, -1)
                  : choose_prank(&book, eligible, lighting == 2, plane_only));
 }
 void office_guests(void) {
     if (!active || paused || exit_in) return;
-    int next = (preview + 1) % 3;
+    int next = (gallery.page + 1) % 3;
     rest();
     cast_page(next);
     controls();
     render();
 }
 void office_story(void) {
-    if (!active || paused || preview || exit_in) return;
+    if (!active || paused || gallery.page || exit_in) return;
     // A clock tap may call the pilot in daylight too. It still needs Gemini.
     prank_t p = next_story(regulars, true, manual_story);
     if (!p.kind) { office_guests(); return; }
@@ -235,12 +278,14 @@ static void tap_play(lv_event_t *e) {
 static void press_room(lv_event_t *e) {
     (void)e;
     pressed_desk = -1;
-    clock_pressed = clock_held = false;
+    pressed_page = gallery.page;
+    pressed_cue = gallery.cue.kind;
+    clock_pressed = hold_handled = false;
     if (!lv_indev_active()) return;
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
-    clock_pressed = !preview && pt.y < 87 && abs((int)pt.x - 400) < 80;
-    if (preview && pt.y < 178) return;
+    clock_pressed = !gallery.page && pt.y < 87 && abs((int)pt.x - 400) < 80;
+    if (gallery.page && pt.y < 178) return;
     // The actors can jump or walk between press and release. Hit-test the
     // actual pose at press time, in reverse paint order. Plaques never move.
     for (int i = AI_COUNT - 1; i >= 0; --i) {
@@ -260,23 +305,47 @@ static void press_room(lv_event_t *e) {
 }
 static void hold_room(lv_event_t *e) {
     (void)e;
-    if (clock_pressed && !clock_held) {
-        clock_held = true;
+    if (hold_handled || pressed_page != gallery.page || pressed_cue != gallery.cue.kind) return;
+    if (clock_pressed) {
+        hold_handled = true;
         office_guests();
+    } else if (pressed_desk >= 0 && guests && !gallery.page && !prank.kind && !exit_in && ready() &&
+               routes[pressed_desk] == pressed_route && (eligible & SEAT(pressed_desk))) {
+        prank_t p = visiting_prank(&visit, eligible, lighting == 2, false, actors, pressed_desk);
+        if (p.kind) {
+            hold_handled = true;
+            begin(p);
+        }
     }
 }
 static void tap_room(lv_event_t *e) {
     (void)e;
-    if (clock_held) return;
+    if (hold_handled || pressed_page != gallery.page || pressed_cue != gallery.cue.kind) return;
     lv_point_t pt = {0, 460};
     if (lv_indev_active()) lv_indev_get_point(lv_indev_active(), &pt);
     if (clock_pressed) {
         if (pt.y < 87 && abs((int)pt.x - 400) < 80) office_story();
         return;
     }
-    if (preview && pt.y < 178) {
-        if (pt.x >= 650 && pt.y < 68) rest();
-        else cast_page(3 - preview);
+    if (gallery.page && pt.y < 178) {
+        if (pt.x >= 642 && pt.y < 50) rest();
+        else if (gallery.cue.kind) {
+            if (pt.x < 158 && pt.y < 50) cast_page(gallery.page);
+            else {
+                bool reply = gallery.cue.from == gallery.partner;
+                int partner = gallery.partner;
+                if (pt.x >= 642 && pt.y < 112) partner = (partner + 1) % AI_COUNT;
+                else if (pt.x >= 642) reply = !reply;
+                audition(gallery.role, partner, reply);
+            }
+        } else if (pt.y < 40) cast_page(3 - gallery.page);
+        else {
+            role_t role = preview_role(gallery.page, LV_CLAMP(0, pt.x / 200, PREVIEW_COLS - 1));
+            static const int partners[ROLE_COUNT] = {
+                [SONNET] = AI_CODEX, [NEON] = AI_CLAUDE, [FABLE] = AI_GEMINI, [OPUS] = AI_CODEX,
+                [CARBON] = AI_GEMINI, [ASTRA] = AI_CLAUDE, [SOL] = AI_CODEX, [VISITOR] = AI_GEMINI};
+            audition(role, partners[role], false);
+        }
         controls();
         render();
         return;
@@ -293,17 +362,20 @@ static void tap_room(lv_event_t *e) {
 void office_tick(void) {
     if (!active) return;
     frame++;
-    if (!paused && !prank.kind && !preview) ambient++;
+    if (!paused && !prank.kind && !gallery.page) ambient++;
     if (exit_in && !--exit_in) {
         office_close();
         return;
     }
-    if (preview) {
+    if (gallery.page) {
         if (lv_tick_elaps(preview_start) >= 20000) rest();
+        else if (gallery.cue.kind && ++gallery.beat >= prank_duration(gallery.cue))
+            cast_page(gallery.page);
     } else if (prank.kind) {
         beat++;
+        if (prank.payback && is_signature(prank.kind) && beat == 9) controls();
         if (beat == prank_impact(prank)) {
-            if (!guests) remember_prank(&book, prank);
+            remember_prank(guests ? &visit : &book, prank);
             controls();
         }
         if (beat >= prank_duration(prank)) {
@@ -341,7 +413,8 @@ int office_throw_step(void) {
     return active && prank.kind == PLANE ? beat : -1;
 }
 const char *office_action(void) {
-    if (preview) return preview == 1 ? "Guest preview 1" : "Guest preview 2";
+    if (gallery.cue.kind) return "Guest preview";
+    if (gallery.page) return gallery.page == 1 ? "Guest preview 1" : "Guest preview 2";
     return prank.kind ? cues[prank.kind].caption : "";
 }
 
@@ -349,6 +422,7 @@ const char *office_action(void) {
 // Host-only cues for reproducible recordings and interrupt tests.
 void office_seed(uint32_t seed) {
     book = (mischief_t){.random = seed};
+    visit = (mischief_t){.random = seed};
 }
 void office_sky_time(uint32_t tick) {
     ambient = tick;
@@ -369,6 +443,12 @@ prank_t office_current(void) {
 }
 const mischief_t *office_history(void) {
     return &book;
+}
+const mischief_t *office_visit_history(void) {
+    return &visit;
+}
+const gallery_t *office_gallery(void) {
+    return &gallery;
 }
 int office_beat(void) {
     return beat;
@@ -393,7 +473,19 @@ void office_sync(const state_t *s, bool alert) {
     update_label(clock_label, s->time);
     for (int i = 0; i < AI_COUNT; i++) {
         const office_seat_t *seat = &s->seats[i];
-        provider[i] = seat->route ? seat->provider : i;
+        int owner = seat->route ? seat->provider : i;
+        const char *name = seat->route && seat->name[0] ? seat->name : names[i];
+        if (routes[i] != seat->route ||
+            (seat->route && (provider[i] != owner || strcmp(model_names[i], seat->name)))) {
+            // Routes are stable for a visit. Even two silver fallback bots
+            // must never swap a pending tap, a prop or a grudge.
+            handoff = true;
+            memcpy(model_names[i], seat->name, sizeof model_names[i]);
+            if (pressed_desk == i) pressed_route = -1;
+            for (int j = 0; j < AI_COUNT; j++)
+                visit.owes[i][j] = visit.owes[j][i] = (grudge_t){0};
+        }
+        provider[i] = owner;
         ai_t reading = s->ai[provider[i]];
         if (seat->route) {
             reading.mood = seat->mood;
@@ -402,14 +494,12 @@ void office_sync(const state_t *s, bool alert) {
             memcpy(reading.status, seat->status, sizeof reading.status);
         }
         if (provider[i] != i) borrowed |= SEAT(i);
-        if (routes[i] != seat->route) handoff = true;
         routes[i] = seat->route;
         if (!s->ai[i].off && s->ai[i].mood == MOOD_WAITING) blocked = true;
         const ai_t *data = &reading;
         avatar_t *a = &actors[i];
         a->role = seat->route ? avatar_role(seat->name) : REGULAR;
         if (a->role) models |= SEAT(i);
-        const char *name = a->role ? seat->name : names[i];
         unsigned ink = a->role ? role_accent(a->role) : accent[i];
         update_label(nameplate[i], name);
         tint(nameplate[i], ink);
@@ -448,6 +538,10 @@ void office_sync(const state_t *s, bool alert) {
     bool was_ready = ready();
     eligible = blocked ? 0 : seats;
     regulars = eligible & ~models;
+    if (handoff) {
+        memset(visit.last, 0, sizeof visit.last);
+        visit.last_plane = -1;
+    }
     if (off != absent || light != lighting || handoff || borrowed != guests) {
         guests = borrowed;
         absent = off;
@@ -455,8 +549,8 @@ void office_sync(const state_t *s, bool alert) {
         changed = repaint = true;
     }
     int allowed = prank.kind >= KEYBOARD_CAT ? regulars : eligible;
-    if (handoff || (preview && blocked) || (prank.kind && !can_play(prank, allowed, lighting == 2)) ||
-        (!prank.kind && !preview && !was_ready && ready())) {
+    if (handoff || (gallery.page && blocked) || (prank.kind && !can_play(prank, allowed, lighting == 2)) ||
+        (!prank.kind && !gallery.page && !was_ready && ready())) {
         rest();
         changed = true;
     }
@@ -496,6 +590,7 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     book.random = 0x4f464643;
 #endif
     if (!base) return false;
+    visit.random = book.random ^ 0xc01dcafeu;
     uint16_t *pixels = base + ROOM_W * ROOM_H;
     dashboard_body = dashboard;
     scene = lv_obj_create(screen);
@@ -518,8 +613,9 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     lv_obj_remove_flag(cast_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_size(cast_list, 800, 178);
     cast_title = label(cast_list, 400, 6, 410, &font_20, 0xffe7aa, "");
-    label(cast_list, 62, 6, 102, &font_20, 0xffefd4, "Next >");
-    label(cast_list, 738, 6, 102, &font_20, 0xffefd4, "Done");
+    cast_next = label(cast_list, 62, 6, 102, &font_20, 0xffefd4, "Next >");
+    cast_done = label(cast_list, 738, 6, 102, &font_20, 0xffefd4, "Done");
+    cast_move = label(cast_list, 721, 43, 154, &font_16, 0xffe7aa, "");
     for (int i = 0; i < PREVIEW_COLS; i++)
         cast_names[i] = label(cast_list, 100 + i * 200, 147, 188, &font_20, 0xffffff, "");
     visible(cast_list, false);

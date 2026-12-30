@@ -488,10 +488,71 @@ role_t avatar_role(const char *name) {
 const char *role_name(role_t role) { return models[role].name; }
 unsigned role_accent(role_t role) { return models[role].color; }
 
+// Keep the glasses, snout and visor. During a take the eyes sit still
+// inside each character's native face, while the director moves the body.
+static void guest_expression(const avatar_t *a) {
+    static const struct {
+        int x, y, gap;
+        uint32_t base, eye;
+    } face[ROLE_COUNT] = {[SONNET] = {10, 12, 9, 0xa6e3dc, 0x392138}, [NEON] = {9, 12, 10, 0x5cf8cf, 0x161937},
+                          [FABLE] = {9, 10, 10, 0xffecbd, 0x291e3b},  [OPUS] = {10, 13, 9, 0xf37237, 0x3c192a},
+                          [CARBON] = {8, 11, 10, 0x2c2941, 0xffb660}, [ASTRA] = {10, 11, 7, 0x101331, 0x62f2ff},
+                          [SOL] = {9, 11, 7, 0x351730, 0xffcc58},     [VISITOR] = {10, 11, 8, 0x172235, 0xdcc6ff}};
+    int p = a->pose, t = a->beat, d = a->direction;
+    role_t r = a->role;
+    int x = face[r].x, y = face[r].y, gap = face[r].gap;
+    unsigned iris = face[r].eye, bg = face[r].base;
+    for (int i = 0; i < 2; i++) {
+        int u = x + i * gap;
+        bool wide = r == NEON || r == FABLE || r == OPUS;
+        if (r == SONNET)
+            R(u - 2, y - 1, 4, 3, bg);
+        else
+            R(u - 3, y - (wide ? 2 : 1), 6, wide ? 6 : 4, bg);
+        if (p == POSE_DANCE) {
+            R(u - 3, y - 2, 7, 4, 0x131126);
+            R(u - 2, y + 2, 5, 1, 0x131126);
+            R(x + 3, y - 1, gap - 5, 1, 0x131126);
+            R(u - 2, y - 1, 2, 1, 0x70f9ff);
+            P(u + 1, y - 1, 0xff7ccc);
+        } else if (p == POSE_GLARE || p == POSE_THROW) {
+            R(u - 2, y + 1, 4, 1, iris);
+            for (int j = 0; j < 3; j++) R(u + (i ? -j : j - 2), y - 1 + j, 2, 1, iris);
+        } else if (p == POSE_HIT || p == POSE_SQUINT) {
+            R(u - 2 + i, y - 1, 3, 1, iris);
+            R(u - 1 - i, y, 3, 1, iris);
+            R(u - 2 + i, y + 1, 3, 1, iris);
+        } else if (p == POSE_LAUGH || p == POSE_BLISS || p == POSE_NOM || p == POSE_SHY) {
+            R(u - 1, y + (p == POSE_SHY), 2, 1, iris);
+            P(u - 2, y + 1, iris);
+            P(u + 1, y + 1, iris);
+            R(u + (i ? 0 : -3), y + 3, 3, 1, 0xff8197);
+        } else {
+            bool startled = p == POSE_PANIC;
+            int offset = startled ? t % 3 == 0 : (d > 0 ? 1 : -1);
+            R(u - 2, y - 1, 4, 3, white);
+            R(u - 1 + offset, y - 1, 2, 3, 0x211430);
+            if (startled) {
+                R(u - 2, y - 3, 4, 1, iris);
+                R(u - 2, y + 2, 4, 1, white);
+            } else if (i == (d > 0) && r != SONNET)
+                R(u - 2, y - 2, 4, 1, iris);
+        }
+    }
+    if (p == POSE_NOM || p == POSE_PANIC) {
+        int u = x + gap / 2;
+        R(u - 2, y + 3, 4, 2 + (p == POSE_PANIC || t % 4 < 2), 0x251938);
+        R(u - 1, y + 4, 2, 1, 0xff8bb6);
+    }
+}
+
 static void visit(const avatar_t *a, uint32_t frame) {
     // Pause the pen, book, baton etc. when the worker needs an answer.
     // Keep the callout moving without pretending work is continuing.
     int f = a->mood == MOOD_WAITING ? 4 : (int)(frame & 0x3fffffff);
+    bool posing = a->mood != MOOD_WAITING && a->pose != POSE_NORMAL && a->pose != POSE_TYPE &&
+                  a->pose != POSE_FOCUS;
+    if (posing) f = 1 + a->beat % 3;
     switch (a->role) {
     case SONNET:
         sonnet(f);
@@ -517,6 +578,7 @@ static void visit(const avatar_t *a, uint32_t frame) {
     default:
         visitor_bot(f);
     }
+    if (posing) guest_expression(a);
     if (a->mood == MOOD_WAITING) {
         int b = (frame / 5) % 2;
         R(23, b, 5, 10, 0x372337);
@@ -526,7 +588,7 @@ static void visit(const avatar_t *a, uint32_t frame) {
         shine(4, 5 - a->beat / 2, gold);
         shine(23, 3 + a->beat % 3, white);
     } else if (a->pose == POSE_LAUGH || a->pose == POSE_BLISS) {
-        heart(21, 3 - a->beat / 5, 0xff86a2);
+        heart(21, 3 - (a->beat / 4) % 5, 0xff86a2);
     } else if (a->pose == POSE_PANIC) {
         R(24, 1, 2, 4, gold);
         R(24, 6, 2, 2, gold);
