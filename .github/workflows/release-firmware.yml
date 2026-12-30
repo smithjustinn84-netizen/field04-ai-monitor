@@ -46,7 +46,7 @@ jobs:
 
       - name: Test alerts and board updates
         run: |
-          pip install --quiet pyserial psutil
+          pip install --quiet pyserial psutil pycryptodome
           PYTHON=python3 tests/run.sh
 
       - name: Upload firmware artifact

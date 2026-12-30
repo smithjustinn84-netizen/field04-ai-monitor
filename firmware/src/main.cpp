@@ -1,5 +1,5 @@
 // FIELD-04 AI center for the Waveshare ESP32-S3-Touch-LCD-4.3B.
-// Data comes from the Mac bridge as one JSON object per line over USB; every line is acknowledged.
+// Data comes from the Mac bridge as one JSON object per line, over USB or Bluetooth; every line is acknowledged.
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <Wire.h>
@@ -7,9 +7,11 @@
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_rgb.h>
 #include "ota.h"
+#include "radio.h"
 #include "ui.h"
+#include "wireless.h"
 
-#define FW "field04-ai 1.6"
+#define FW "field04-ai 1.7"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -28,7 +30,9 @@ static volatile bool dark;   // the display is off for an update
 static void lines(uint8_t v) { Wire.beginTransmission(0x38); Wire.write(v); Wire.endTransmission(); }
 static void backlight(bool on) { if (on != lit) { lit = on; lines(on ? 0x1E : 0x1A); } }
 
+static volatile bool viaRadio;   // where the Mac's last message came from
 static void say(const char *s) {
+    if (viaRadio) { radio_send(s); return; }
     xSemaphoreTake(txLock, portMAX_DELAY);
     Serial.println(s);
     xSemaphoreGive(txLock);
@@ -136,8 +140,30 @@ void ota_prepare() {   // loop() shows the notice and turns the display off
     for (int i = 0; i < 100 && !dark; i++) vTaskDelay(pdMS_TO_TICKS(50));
 }
 static void restart() { delay(300); ESP.restart(); }   // the pause lets the last reply reach the Mac
+static void handle(char *line, size_t n, bool over, bool radio) {   // one message from the Mac
+    char b[200];
+    JsonDocument j;
+    DeserializationError e = over ? DeserializationError(DeserializationError::NoMemory) : deserializeJson(j, line, n);
+    viaRadio = radio;
+    if (e) { snprintf(b, sizeof b, "{\"evt\":\"bad\",\"why\":\"%s\"}", e.c_str()); say(b); return; }
+    if (radio && !wl_allowed(j)) { say("{\"evt\":\"bad\",\"why\":\"only over USB\"}"); return; }
+    lastRx = millis();
+    ota_confirm();   // the display started and the Mac can reach us, so this program works
+    if (j["ota"].is<const char *>()) { bool again = ota_message(j, b, sizeof b); say(b); if (again) restart(); return; }
+    if (j["key"].is<const char *>()) {
+        bool ok = radio_set_key(j["key"]);
+        say(ok ? "{\"evt\":\"key\",\"ok\":true}" : "{\"evt\":\"key\",\"ok\":false}");
+        if (ok) restart();   // Bluetooth starts, or stays off, from a clean state
+        return;
+    }
+    if (j["shot"] | false) wantShot = true;
+    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
+    if (j["ai"].is<JsonArray>()) apply(j);
+    snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); say(b);
+}
 static void rxTask(void *) {
-    static char line[8192]; size_t n = 0; bool over = false; uint32_t hello = 0; char b[120];
+    static char line[8192], *air = (char *)malloc(8192); size_t n = 0; bool over = false; uint32_t hello = 0, cable = 0; char b[160];
     for (;;) {
         int got = 0;
         while (Serial.available()) {
@@ -145,22 +171,18 @@ static void rxTask(void *) {
             if (ch < 0) break;
             if (ch != '\n') { if (n < sizeof line - 1) line[n++] = ch; else over = true; continue; }
             line[n] = 0;
-            JsonDocument j;
-            DeserializationError e = over ? DeserializationError(DeserializationError::NoMemory) : deserializeJson(j, line, n);
+            cable = millis() | 1;
+            handle(line, n, over, false);
             n = 0; over = false;
-            if (e) { snprintf(b, sizeof b, "{\"evt\":\"bad\",\"why\":\"%s\"}", e.c_str()); say(b); continue; }
-            lastRx = millis();
-            ota_confirm();   // the display started and the Mac can reach us, so this program works
-            if (j["ota"].is<const char *>()) { bool again = ota_message(j, b, sizeof b); say(b); if (again) restart(); continue; }
-            if (j["shot"] | false) wantShot = true;
-            if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
-            if (j["ai"].is<JsonArray>()) apply(j);
-            snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1}", (long)(j["q"] | -1L), FW); say(b);
         }
+        if (cable && (int32_t)(millis() - cable) > 5000) cable = 0;
+        radio_hold(cable);
+        if (air && radio_read(air, 8192)) { got++; if (!cable) handle(air, strlen(air), false, true); }
         if (ota_stalled()) restart();
         if (millis() - hello > 2000 && (!lastRx || millis() - lastRx > 3000)) {  // only when nobody is talking to us
-            hello = millis();
-            snprintf(b, sizeof b, "{\"evt\":\"hello\",\"fw\":\"%s\",\"touch\":%d,\"up\":%lu}", FW, gt, (unsigned long)millis() / 1000); say(b);
+            hello = millis(); viaRadio = false;
+            snprintf(b, sizeof b, "{\"evt\":\"hello\",\"fw\":\"%s\",\"touch\":%d,\"up\":%lu,\"free\":%lu}", FW, gt, (unsigned long)millis() / 1000,
+                     (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); say(b);
         }
         if (!got) vTaskDelay(pdMS_TO_TICKS(4));
     }
@@ -197,6 +219,7 @@ void setup() {
     ui_set_sleep_cb([]() { manualSleep = true; backlight(false); });
     lv_refr_now(d);
     lit = false; backlight(true);
+    radio_begin();
     say("{\"evt\":\"boot\",\"fw\":\"" FW "\"}");
     xTaskCreatePinnedToCore(rxTask, "rx", 12288, nullptr, 5, nullptr, 0);
 }

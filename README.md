@@ -8,7 +8,7 @@ A desk screen for your Mac, Linux or Windows computer. It shows how much of your
 | --- | --- | --- |
 | ![Recent chats](preview/sessions.png) | ![CPU, memory, disk and network](preview/mac.png) | ![Volume, media and shortcut buttons](preview/controls.png) |
 
-It has two parts: a **board** with a touchscreen, and a small **bridge** program on the computer that sends it data over USB.
+It has two parts: a **board** with a touchscreen, and a small **bridge** program on the computer that sends it data over USB, or [over Bluetooth](#use-it-without-the-usb-cable) if you turn that on (Mac only for now).
 
 ## What you need
 
@@ -70,6 +70,20 @@ Updating the Mac also updates the board, over the same USB cable. Its screen goe
 - To turn it off, add `"update_board": false` to `config.json`.
 
 **Prefer to download it yourself?** Get [FIELD-04-Installer.zip](https://github.com/smithjustinn84-netizen/field04-ai-monitor/releases/latest/download/FIELD-04-Installer.zip), unpack it and follow "Read me first.txt".
+
+### Use it without the USB cable
+
+The board can get its data by Bluetooth instead. It doesn't join any Wi-Fi network. It still needs power, from any USB charger. This needs board firmware 1.7 or newer, and a Mac: Linux and Windows still need the cable.
+
+1. Plug the board into the Mac and run `field04 bluetooth on`.
+2. When it says "Done", move the board to a charger. It connects by itself, usually within a minute.
+3. If macOS asks whether "python" may use Bluetooth, allow it.
+
+- **Only your Mac can use your board.** During step 1 the Mac makes a random key and gives it to the board through the cable. The two use it to recognise each other and to encrypt everything they send. Someone nearby can tell that a FIELD-04 board is there, but can't read it or control it.
+- A board has one Mac at a time. To move it, plug it into the other Mac and run `field04 bluetooth on` there.
+- When the board is plugged into the Mac, the cable is used. Firmware updates and setup only work over the cable.
+- `field04 bluetooth off` stops it. The board forgets the key the next time it's plugged into that Mac.
+- The key is in `.bluetooth-key`, next to `config.json`, and in the board's memory. Before you give the board away, turn Bluetooth off while it's plugged in.
 
 ### Linux and Windows
 
@@ -171,6 +185,7 @@ field04 restart     # restart the bridge (e.g. after installing agy or claude)
 field04 stop        # pause the bridge
 field04 start       # start the bridge
 field04 print       # print the live JSON payload without touching the board
+field04 bluetooth on   # use the board without the USB cable (or: off)
 field04 flash       # pause bridge, flash latest release binary, and restart
 field04 uninstall   # remove FIELD-04 from this Mac
 ```
@@ -189,7 +204,7 @@ bash ~/Library/Application\ Support/FIELD-04/Uninstall\ FIELD-04.command
 
 ## Privacy
 
-The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
+The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB or, if you turn it on, encrypted over Bluetooth. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
 
 ## Work on it
 

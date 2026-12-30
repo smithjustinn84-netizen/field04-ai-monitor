@@ -2,6 +2,7 @@
 backup/
 *.bin
 .board-update.json
+.bluetooth-key
 .venv/
 __pycache__/
 .pio/
