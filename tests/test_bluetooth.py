@@ -4,6 +4,7 @@ import importlib.util, json, os, subprocess, sys, tempfile, time, unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 spec = importlib.util.spec_from_file_location("bridge", f"{ROOT}/field04_bridge.py")
 B = importlib.util.module_from_spec(spec); spec.loader.exec_module(B)
+B.MAC = True   # Bluetooth is only offered on a Mac, but these tests run anywhere
 FAKE = os.environ["FAKE_RADIO"]
 KEY, OTHER = bytes(range(32)), bytes(32)
 
@@ -111,7 +112,7 @@ class Bridge(unittest.TestCase):
         # The radio process loads its key from beside the program, so it gets its own copy of the program.
         with open(f"{ROOT}/field04_bridge.py") as f, open(f"{self.d}/field04_bridge.py", "w") as g: g.write(f.read())
         B.KEY_FILE = f"{self.d}/.bluetooth-key"; B.__file__ = f"{self.d}/field04_bridge.py"
-        os.environ |= {"PYTHONPATH": f"{ROOT}/tests/stub", "BOARD_KEY": KEY.hex()}
+        os.environ |= {"PYTHONPATH": f"{ROOT}/tests/stub{os.pathsep}{ROOT}", "BOARD_KEY": KEY.hex()}
         with open(B.KEY_FILE, "w") as f: f.write(KEY.hex())
         self.air = B.Radio(); self.addCleanup(self.air.stop)
 
@@ -128,7 +129,7 @@ class Bridge(unittest.TestCase):
         k.quiet_until = 0; t = time.time()
         for _ in range(20): k.step(0.01)
         self.assertEqual((k.acked, k.bad, k.q), (20, 0, 20)); self.assertLess(time.time() - t, 5)
-        self.assertEqual((k.fw, k.bt), ((1, 6), B.board_id(KEY)))
+        self.assertEqual((k.fw, k.bt), ((1, 7), B.board_id(KEY)))
         pid = p.p.pid; p.close()
         with self.assertRaises(OSError): os.kill(pid, 0)
 
@@ -155,7 +156,7 @@ class Bridge(unittest.TestCase):
         self.assertIsNone(self.port(2)); self.assertEqual(self.logs, [])
 
     def test_missing_part_backs_off(self):
-        os.environ["PYTHONPATH"] = f"{self.d}/none"
+        os.environ["PYTHONPATH"] = ROOT
         with open(f"{self.d}/bleak.py", "w") as f: f.write("raise ImportError(name='bleak')")
         self.assertIsNone(self.port(4)); self.assertEqual(len(self.logs), 1); self.assertIn("missing (bleak)", self.logs[0])
         self.assertGreater(self.air.fails, 0)
@@ -165,14 +166,14 @@ class Cable(unittest.TestCase):
     """Giving the board its key over USB."""
     class Port:
         in_waiting = 0
-        def __init__(self, fw="1.6", bt="", works=True): self.fw, self.bt, self.works, self.keys, self.out, self.dead = fw, bt, works, [], b"", False
+        def __init__(self, fw="1.7", bt="", works=True): self.fw, self.bt, self.works, self.keys, self.out, self.dead = fw, bt, works, [], b"", False
         def restart(self): self.dead, self.out = False, b""; self.bt = (B.board_id(bytes.fromhex(self.keys[-1])) if self.works else "failed") if self.keys[-1] else ""
         def write(self, b):
             if self.dead: raise B.serial.SerialException("restarting")
             m = json.loads(b); a = {"evt": "ack", "q": m["q"], "fw": f"field04-ai {self.fw}", "ota": 1}
             if "key" in m:
                 self.keys.append(m["key"]); self.dead = True; a = {"evt": "key", "ok": True}
-            elif self.fw >= "1.6": a["bt"] = self.bt
+            elif self.fw >= "1.7": a["bt"] = self.bt
             self.out += json.dumps(a).encode() + b"\n"
         def read(self, _): b, self.out = self.out, b""; b or time.sleep(0.001); return b
 
@@ -207,7 +208,7 @@ class Cable(unittest.TestCase):
         self.assertEqual(len(self.run_link(self.Port(bt="someone else's"), True).keys), 1)
 
     def test_older_or_failed_board(self):
-        self.assertEqual(self.run_link(self.Port(fw="1.5"), True).keys, []); self.assertIn("1.6", self.logs[0]); self.assertEqual(len(self.logs), 1)
+        self.assertEqual(self.run_link(self.Port(fw="1.6"), True).keys, []); self.assertIn("1.7", self.logs[0]); self.assertEqual(len(self.logs), 1)
         self.logs.clear(); p = self.run_link(self.Port(works=False), True); self.run_link(p, True)
         self.assertEqual(len(p.keys), 1); self.assertIn("couldn't start Bluetooth", self.logs[-1]); self.assertNotIn("unplug", " ".join(self.logs))
 

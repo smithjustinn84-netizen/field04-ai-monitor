@@ -48,7 +48,7 @@ starts by itself. Boards with firmware older than 1.3 need "field04 flash" once.
 WITHOUT THE USB CABLE
 Plug the board in, run "field04 bluetooth on", and wait for "Done". Then move the
 board to any USB charger. If macOS asks whether "python" may use Bluetooth, allow it.
-The board needs firmware 1.6 or newer.
+The board needs firmware 1.7 or newer.
 
 REMOVE
 Run "field04 uninstall", or open "Uninstall FIELD-04.command" in this folder:

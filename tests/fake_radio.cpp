@@ -34,7 +34,7 @@ int main(int, char **a) {
             else if (!wl_allowed(j)) say("{\"evt\":\"bad\",\"why\":\"only over USB\"}");
             else {
                 if (j["press"].is<const char *>()) say("{\"cmd\":\"" + std::string(j["press"].as<const char *>()) + "\"}");
-                say("{\"evt\":\"ack\",\"q\":" + std::to_string(j["q"] | -1L) + ",\"fw\":\"field04-ai 1.6\",\"ota\":1,\"bt\":\"" + id + "\",\"n\":" + std::to_string(n) + "}");
+                say("{\"evt\":\"ack\",\"q\":" + std::to_string(j["q"] | -1L) + ",\"fw\":\"field04-ai 1.7\",\"ota\":1,\"bt\":\"" + id + "\",\"n\":" + std::to_string(n) + "}");
             }
         }
     }

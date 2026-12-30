@@ -3,6 +3,7 @@
 # Needs a C++ compiler, OpenSSL's headers and Python with the bridge's packages: PYTHON=python3 tests/run.sh, or leave PYTHON out to let uv supply them.
 set -eu
 cd "$(dirname "$0")/.."
+export PYTHONPATH=$PWD
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 c++ -std=c++17 -O1 -Wall -Wextra -Itests/stub -Ifirmware/.pio/libdeps/field04/ArduinoJson/src tests/fake_board.cpp firmware/src/ota.cpp -o "$work/fake_board"
 read -ra crypto <<<"${CRYPTO:-$(pkg-config --cflags --libs libcrypto)} -Itests/stub"

@@ -11,7 +11,7 @@
 #include "ui.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.6"
+#define FW "field04-ai 1.7"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -127,6 +127,7 @@ static void apply(JsonDocument &j) {
     JsonVariantConst c = j["ctl"];
     s.vol = c["vol"] | 0; s.mut = c["mut"] | 0; s.mic = c["mic"] | 0; s.mm = c["mm"] | 0; s.bri = c["bri"] | -1; s.caf = c["caf"] | 0; s.mp = c["mp"] | 0;
     str(s.mt, c["mt"]); str(s.ma, c["ma"]);
+    s.pc = j["pc"] | 0;
     dim = constrain((int)(j["dim"] | 100), 0, 100);
     JsonVariantConst l = j["al"];
     s.al_id = l["id"] | 0; s.al_ai = constrain((int)(l["a"] | 0), 0, AI_COUNT - 1); s.al_ask = l["k"] | 0; str(s.al_title, l["t"]);

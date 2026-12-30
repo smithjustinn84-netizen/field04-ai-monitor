@@ -1,0 +1,21 @@
+#!/bin/bash
+# Removes what the FIELD-04 installer added for the signed-in user, and nothing else.
+DEST="${XDG_DATA_HOME:-$HOME/.local/share}/field04"; UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/field04-bridge.service"
+main() {
+  [ -f "$DEST/.field04-install" ] || { echo "FIELD-04 isn't installed."; exit 0; }
+  if [ "${1:-}" != --yes ]; then
+    read -rp "Remove FIELD-04 and its settings from this computer? Type y and press Return: " answer
+    case "$answer" in y | Y | yes) ;; *) echo "Nothing was changed."; exit ;; esac
+  fi
+  systemctl --user disable -q --now field04-bridge.service 2>/dev/null
+  rm -f "${UNIT:?}"; systemctl --user daemon-reload
+  [ "$(readlink "$HOME/.local/bin/field04")" = "$DEST/field04" ] && rm -f "${HOME:?}/.local/bin/field04"
+  rm -rf "${DEST:?}"/runtime-* "${DEST:?}"/.stage.* "${DEST:?}/__pycache__"
+  for f in field04_bridge.py field04_pc.py field04-board.bin .board-update.json config.json bridge.log field04 uninstall .field04-install; do
+    rm -f "${DEST:?}/${f:?}"
+  done
+  rmdir "$DEST" 2>/dev/null || echo "Left in place, because it holds other files: $DEST"
+  echo "FIELD-04 has been removed."
+  [ ! -f /etc/udev/rules.d/70-field04.rules ] || echo "To also undo 'allow-usb': sudo rm /etc/udev/rules.d/70-field04.rules"
+}
+main "$@"; exit
