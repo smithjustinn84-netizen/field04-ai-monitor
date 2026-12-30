@@ -16,6 +16,9 @@ Where the AI numbers come from (all on this Mac; no login tokens are read):
   Codex   limits and context: the last turn in ~/.codex/sessions, so they update when Codex is used.
   Gemini  limits: `agy usage --json`. Activity: Antigravity's conversation list. Context: each chat's
           own database. That format is undocumented, so an Antigravity update could make it disappear.
+Alerts: an agent that worked for a while and finished, or Claude asking a question or for approval of a plan.
+          Codex and Gemini don't record that they're waiting for an answer, and no agent records that it's
+          waiting for permission to run something, so there's no alert for those.
 An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
 import base64, ctypes, fcntl, glob, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
@@ -291,6 +294,9 @@ def mood_of(working, age, max_quiet=900):
     return WAITING if age < 1800 else IDLE if age < 6 * 3600 else ASLEEP
 
 
+QUESTIONS = {"AskUserQuestion", "ExitPlanMode"}  # the tools Claude uses to wait for a person
+
+
 class Claude:
     def __init__(self):
         self.cache, self.limits, self.read_at = {}, {}, 0
@@ -313,11 +319,14 @@ class Claude:
             elif t == "user" and working is None and not d.get("isMeta"):
                 c = (d.get("message") or {}).get("content")
                 txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
+                r["end"] = None
                 working = not txt.startswith(("[Request interrupted", "<local-command", "<command-name"))
             elif t == "assistant":
                 m = d.get("message") or {}
                 if working is None:
-                    working = m.get("stop_reason") not in ("end_turn", "stop_sequence", "refusal", "max_tokens")
+                    asks = any(isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in QUESTIONS for x in m.get("content") or [])
+                    working = not asks and m.get("stop_reason") not in ("end_turn", "stop_sequence", "refusal", "max_tokens")
+                    r["end"] = "ask" if asks else None if working else "done"
                 u = m.get("usage")
                 if u and "ctx" not in r and m.get("model") != "<synthetic>":
                     # A turn can hold several steps whose counts are added up; the last one is the real context size.
@@ -341,7 +350,7 @@ class Claude:
                 age = time.time() - m
                 win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
                 name = self.model(s["model"])
-                out.append({"a": 0, "at": m, "m": mood_of(s["working"], age), "ctx": s["ctx"], "win": win, "model": name,
+                out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age), "ctx": s["ctx"], "win": win, "model": name,
                             "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
                             "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
         self.cache = seen
@@ -397,7 +406,7 @@ class Codex:
                 r["at"] = stamp(d)
             t = p.get("type") if d.get("type") == "event_msg" else d.get("type")
             if t in ("task_started", "task_complete", "turn_aborted") and r["working"] is None:
-                r["working"] = t == "task_started"
+                r["working"], r["end"] = t == "task_started", "done" if t == "task_complete" else None
             elif t == "turn_context" and "model" not in r:
                 r["model"] = p.get("model")
             elif t == "token_count":
@@ -429,7 +438,7 @@ class Codex:
                 continue
             m = s["at"]
             model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
-            out.append({"a": 1, "at": m, "m": mood_of(s["working"], time.time() - m), "ctx": s["ctx"], "win": s["win"], "model": model,
+            out.append({"a": 1, "id": p, "busy": bool(s["working"]), "end": s.get("end"), "at": m, "m": mood_of(s["working"], time.time() - m), "ctx": s["ctx"], "win": s["win"], "model": model,
                         "t": names.get(s["id"]) or os.path.basename(s["cwd"]) or "Codex chat", "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"})
         self.cache = seen
         out.sort(key=lambda s: -s["at"])
@@ -534,7 +543,7 @@ class Gemini:
             if time.time() - t < RECENT:
                 working = str(status).endswith("RUNNING") or str(busy) in ("1", "true")
                 used, win, model = self.context(cid)
-                out.append({"a": 2, "at": t, "m": mood_of(working, time.time() - t), "ctx": used, "win": win, "model": model,
+                out.append({"a": 2, "id": cid, "busy": working, "end": None if working else "done", "at": t, "m": mood_of(working, time.time() - t), "ctx": used, "win": win, "model": model,
                             "t": title or "Antigravity chat", "u": f"{model} \u00b7 {steps} steps"})
         return sorted(out, key=lambda s: -s["at"])
 
@@ -553,8 +562,60 @@ class Gemini:
             log("could not read Gemini's usage; keeping the last figures")
 
 
+class Alerts:
+    """Notices the moment a chat finishes or asks something. What was already so when the bridge started doesn't count."""
+    def __init__(self):
+        self.since, self.asked, self.active, self.n, self.started = {}, {}, [], 0, False
+        self.lock = threading.Lock()
+
+    def add(self, s, kind, now):
+        self.n += 1
+        self.active.append({"id": self.n, "chat": s["id"], "a": s["a"], "k": kind, "t": s["t"], "made": now, "shown": None})
+
+    def scan(self, chats, now=None):
+        now, cfg = now or time.time(), load_config()
+        with self.lock:
+            state = {s["id"]: "busy" if s["busy"] else s["end"] for s in chats}
+            # An alert is over once its chat has moved on.
+            self.active = [x for x in self.active if state.get(x["chat"]) == x["k"]]
+            for s in chats:
+                i, t = s["id"], None
+                if s["busy"]:
+                    self.since.setdefault(i, now)
+                else:
+                    t = self.since.pop(i, None)
+                if state[i] == "ask":
+                    if self.asked.get(i) != s["at"] and self.started and cfg.get("alert_needs_input", True):
+                        self.add(s, "ask", now)
+                    self.asked[i] = s["at"]
+                elif state[i] == "done" and t and now - t >= cfg.get("alert_after_seconds", 20) and cfg.get("alert_finished", True):
+                    self.add(s, "done", now)
+            self.since = {i: t for i, t in self.since.items() if i in state}
+            self.asked = {i: t for i, t in self.asked.items() if i in state}
+            self.started = True
+
+    def current(self, now=None):
+        """The one to show: a question first, then the oldest. "Finished" goes away by itself after 15 seconds."""
+        now = now or time.time()
+        with self.lock:
+            self.active = [x for x in self.active if now - x["made"] < (1800 if x["k"] == "ask" else 60) and
+                           not (x["k"] == "done" and x["shown"] and now - x["shown"] > 15)]
+            x = min(self.active, key=lambda x: (x["k"] != "ask", x["id"]), default=None)
+            if x:
+                x["shown"] = x["shown"] or now
+            return {"id": x["id"], "a": x["a"], "k": int(x["k"] == "ask"), "t": clean(x["t"], 63)} if x else None
+
+    def dismiss(self, n):
+        """Which agent it was about, or None if it's already gone."""
+        with self.lock:
+            x = next((x for x in self.active if x["id"] == n), None)
+            self.active = [y for y in self.active if y is not x]
+            return x and x["a"]
+
+
 class AI:
     def __init__(self):
+        self.alerts = Alerts()
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
         self.lock = threading.Lock()
         self.found = [time.monotonic() if installed(i) else -100 for i in range(3)]  # when each agent was last seen; this clock stops while the Mac sleeps
@@ -573,6 +634,7 @@ class AI:
                     self.all[i] = ss
             except Exception as e:
                 log("could not scan", NAMES[i], repr(e))
+        self.alerts.scan([s for ss in self.all for s in ss])
         return {}
 
     def poll(self):
@@ -623,7 +685,8 @@ class AI:
                 "g": ago(time.time() - s["at"])} for s in rows]
         with self.lock:
             self.shown = rows
-        return {"ai": cols, "ses": ses}
+        al = self.alerts.current()
+        return {"ai": cols, "ses": ses} | ({"al": al} if al else {})
 
 
 # ---------- Mac readings ----------
@@ -771,6 +834,7 @@ class Link:
         self.buf, self.q, self.acked, self.bad, self.toast, self.dirty = b"", 0, 0, 0, {}, False
         self.quiet_until, self.last_ack = time.time() + 1.5, None
         self.fw, self.can_update, self.ota, self.checked = None, False, None, False
+        self.told = 0
 
     def _refresh_media(self):
         time.sleep(0.25)
@@ -826,7 +890,11 @@ class Link:
                 if m["cmd"] == "open":
                     name = self.r.ai.shown_app(int(m.get("i", -1)))
                     m = {"cmd": "app", "name": name} if name else {}
-                r = self.mac.handle(m)
+                elif m["cmd"] == "seen":  # an alert was closed, or tapped to open its app
+                    a = self.r.ai.alerts.dismiss(m.get("id"))
+                    m, self.dirty = {"cmd": "app", "name": APPS[a]} if a is not None and m.get("open") else None, True
+                r = self.mac.handle(m) if m is not None else None
+                m = m or {}
                 if r:
                     msg = r[0].capitalize() if r[0].isupper() else r[0]
                     self.toast = {"toast": clean(msg, 60), "ok": bool(r[1])}
@@ -894,7 +962,13 @@ class Link:
     def step(self, every=1.0):
         if time.time() < self.quiet_until:
             return self.pump(0.1)
-        d, self.toast, self.dirty = self.r.snapshot() | self.toast, {}, False
+        d = self.r.snapshot()
+        al = d.get("al")
+        if al and self.acked and (self.fw or (1, 2)) < (1, 4) and al["id"] > self.told and not self.toast:
+            # Firmware before 1.4 can't draw alerts, so it gets a short message instead.
+            self.told = al["id"]
+            self.toast = {"toast": f"{NAMES[al['a']]} {'needs your answer' if al['k'] else 'finished'}: {clean(al['t'], 30)}", "ok": True}
+        d, self.toast, self.dirty = d | self.toast, {}, False
         self.send(d)
         t = time.time() + every
         while time.time() < t and not self.toast and not self.dirty:

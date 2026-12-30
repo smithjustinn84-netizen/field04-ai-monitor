@@ -44,7 +44,7 @@ jobs:
       - name: Build ESP32-S3 firmware
         run: pio run -d firmware
 
-      - name: Test board updates
+      - name: Test alerts and board updates
         run: |
           pip install --quiet pyserial psutil
           PYTHON=python3 tests/run.sh

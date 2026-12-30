@@ -9,7 +9,7 @@
 #include "ota.h"
 #include "ui.h"
 
-#define FW "field04-ai 1.3"
+#define FW "field04-ai 1.4"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -121,6 +121,8 @@ static void apply(JsonDocument &j) {
     JsonVariantConst c = j["ctl"];
     s.vol = c["vol"] | 0; s.mut = c["mut"] | 0; s.mic = c["mic"] | 0; s.mm = c["mm"] | 0; s.bri = c["bri"] | -1; s.caf = c["caf"] | 0; s.mp = c["mp"] | 0;
     str(s.mt, c["mt"]); str(s.ma, c["ma"]);
+    JsonVariantConst l = j["al"];
+    s.al_id = l["id"] | 0; s.al_ai = constrain((int)(l["a"] | 0), 0, AI_COUNT - 1); s.al_ask = l["k"] | 0; str(s.al_title, l["t"]);
     xSemaphoreTake(stLock, portMAX_DELAY);
     shared = s; fresh = true;
     if (j["toast"].is<const char *>()) { str(toastMsg, j["toast"]); toastOk = j["ok"] | true; toastNew = true; }

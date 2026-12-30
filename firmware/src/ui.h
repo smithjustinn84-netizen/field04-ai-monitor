@@ -25,6 +25,7 @@ typedef struct {
     top_t top[MAX_TOP]; int n_top;
     int vol, mut, mic, mm, bri, caf, mp;
     char mt[64], ma[48];
+    int al_id, al_ai, al_ask; char al_title[64];   // the alert to show; id 0 means none
 } state_t;
 void ui_init(void (*send_line)(const char *json));
 void ui_set_sleep_cb(void (*cb)(void));
