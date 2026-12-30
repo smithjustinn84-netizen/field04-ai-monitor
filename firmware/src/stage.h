@@ -36,6 +36,7 @@ bool sketch_smooth(prank_t p, int beat);
 void office_seed(uint32_t seed);
 void office_sky_time(uint32_t tick);
 void office_direct(prank_t p);
+void office_automatic(prank_t p);
 void office_in_between(void);
 void office_repaint(void);
 prank_t office_current(void);

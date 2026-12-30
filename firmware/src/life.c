@@ -220,8 +220,13 @@ static bool pair_scene(scene_id_t id) {
 static bool valid(moment_t m) {
     work_signals_t *w = &life.signals;
     if (life.blocked || !m.id || !m.mask) return false;
-    if (m.preview) return true;
+    if (m.preview) return !m.guest || *guest_name(m.guest);
     int active = w->regulars;
+    if (m.guest) {
+        int who = partner_of(m);
+        return m.guest < GUEST_LIMIT && (unsigned)who < AI_COUNT && m.guest_seat < AI_COUNT &&
+               life.seated[m.guest_seat] == m.guest && (active & SEAT(who)) && m.mask == duo(who, m.guest_seat);
+    }
     if (m.id == WIN_STREAK) active |= w->finished & SEAT(m.a);
     if (m.mask & ~active) return false;
     if (m.id >= RAIN && m.id <= LEAVES && m.id != life.weather) return false;
@@ -283,6 +288,20 @@ static moment_t make(scene_id_t id, int a, int b, bool natural, bool preview) {
         m.mask |= SEAT(AI_CODEX);
     return m;
 }
+static moment_t guest_pair(scene_id_t id, int guest, int seat, int crew, bool guest_first, bool preview) {
+    const friendship_t *f = guest_bond(guest, crew);
+    if (id == PEACE) guest_first = preview || f->offender == PILOT + 1;
+    if (id == SHIELD) guest_first = false;
+    return (moment_t){.id = id,
+                      .guest = guest,
+                      .guest_seat = seat,
+                      .a = guest_first ? seat : crew,
+                      .b = guest_first ? crew : seat,
+                      .mask = duo(crew, seat),
+                      .natural = !preview,
+                      .preview = preview,
+                      .detail = preview ? (id == PEACE ? -5 : 9) : f->bond};
+}
 static void start(moment_t m) {
     life.now = m;
     life.cat_x = -100;
@@ -291,6 +310,42 @@ static void start(moment_t m) {
         for (int i = 3; i > 0; i--) life.recent[i] = life.recent[i - 1];
         life.recent[0] = m.id;
     }
+}
+bool guest_demo(int guest, int crew, scene_id_t id) {
+    if (guest <= 0 || guest >= GUEST_LIMIT || (unsigned)crew >= AI_COUNT || (id == SHIELD && crew != AI_CODEX))
+        return false;
+    // A separate preview cast keeps the real desk assignments intact.
+    moment_t m = guest_pair(id, guest, crew == AI_GEMINI ? 1 : crew + 1, crew, true, true);
+    if (!valid(m) || !guest_caption(m)) return false;
+    if (guest < ROLE_COUNT) {
+        if (id == HANDSHAKE) m.airborne = SKY_FIVE;
+        if (id == CUP_DUEL) m.airborne = CUP_TUSSLE;
+    }
+    start(m);
+    return true;
+}
+const char *guest_caption(moment_t m) {
+    if (m.airborne) return greetings[m.airborne].caption;
+    switch (m.id) {
+    case SHARE:
+        return "Special delivery";
+    case HANDSHAKE:
+    case CHEER:
+    case RACE:
+    case CUP_DUEL:
+    case PEACE:
+    case SABOTAGE:
+    case SHIELD:
+        return moments[m.id].caption;
+    default:
+        return NULL;
+    }
+}
+scene_id_t guest_next(scene_id_t id, int crew) {
+    static const scene_id_t order[] = {SHARE, HANDSHAKE, CHEER, RACE, CUP_DUEL, SABOTAGE, SHIELD, PEACE};
+    for (size_t i = 0; i + 1 < sizeof order / sizeof *order; i++)
+        if (order[i] == id) return order[i + 1] == SHIELD && crew != AI_CODEX ? PEACE : order[i + 1];
+    return SHARE;
 }
 bool life_start(scene_id_t id, int a, int b, bool natural, bool preview) {
     moment_t m = make(id, a, b, natural, preview);
@@ -347,6 +402,64 @@ static void consider(moment_t *choice, int *total, scene_id_t id, int a, int b, 
     *total += weight;
     if ((int)roll(*total) < weight) *choice = m;
 }
+prank_t guest_flight(prank_t p, const dropins_t *v, int regulars) {
+    // Keep the shuffled arrivals and every earned return plane. Within
+    // that rotation, familiar pilots seek out a friend or an old rival.
+    if (!p.rider || life.blocked || !can_play(p, regulars, false) || social_visit(p) || (p.outcome & RETURN_MAIL))
+        return p;
+    int total = 0;
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (!(regulars & SEAT(i)) || v->score[p.rider][i] || (v->last && v->last_target == i && i != p.to)) continue;
+        const friendship_t *f = guest_bond(p.rider, i);
+        int weight = 5 + LV_MIN(6, abs(f->bond)) + (f->offender ? 2 : 0);
+        total += weight;
+        if ((int)roll(total) < weight) p.to = i;
+    }
+    p.cast = SEAT(p.to);
+    p.outcome = p.to == AI_CLAUDE || (p.to == AI_CODEX && roll(2)) ? RIGHT_WINDOW : 0;
+    const friendship_t *f = guest_bond(p.rider, p.to);
+    int draw = roll(100);
+    if (f->bond >= 4 && draw < 29)
+        p.visit = SKY_FIVE;
+    else if (f->bond <= -4 && draw < 29)
+        p.visit = CUP_TUSSLE;
+    else if (draw < (f->bond >= 4 ? 76 : f->bond <= -4 ? 62 : 59))
+        p.visit = f->offender == PILOT + 1 ? OLIVE_BRANCH : BRING_GIFT;
+    return p;
+}
+static void consider_guests(moment_t *choice, int *total, int active) {
+    for (int seat = 0; seat < AI_COUNT; seat++) {
+        int g = life.seated[seat];
+        if (!g) continue;
+        for (int i = 0; i < AI_COUNT; i++) {
+            if (!(active & SEAT(i))) continue;
+            const friendship_t *f = guest_bond(g, i);
+            bool close = f->bond >= 4, rivals = f->bond <= -4;
+            const struct {
+                scene_id_t id;
+                int weight;
+            } choices[] = {{SHARE, close    ? 13
+                                   : rivals ? 5
+                                            : 10},
+                           {HANDSHAKE, close ? 10 : 0},
+                           {CHEER, close ? 9 : 4},
+                           {RACE, rivals ? 12 : 3},
+                           {CUP_DUEL, rivals ? 8 : 2},
+                           {SABOTAGE, rivals ? 7 : 2},
+                           {PEACE, f->offender ? (rivals ? 15 : 10) : 0},
+                           {SHIELD, i == AI_CODEX && f->hits >= 2 ? 36 : 0}};
+            for (size_t n = 0; n < sizeof choices / sizeof *choices; n++) {
+                scene_id_t id = choices[n].id;
+                int weight = choices[n].weight;
+                if (!weight || nearby(id)) continue;
+                moment_t m = guest_pair(id, g, seat, i, id == SHARE || roll(2), false);
+                if (!valid(m)) continue;
+                *total += weight;
+                if ((int)roll(*total) < weight) *choice = m;
+            }
+        }
+    }
+}
 #ifdef ESP_PLATFORM
 static
 #endif
@@ -379,6 +492,7 @@ static
         consider(&choice, &total, JOIN_IN, a, b, friends ? 4 : 0);
         consider(&choice, &total, SCHEME, a, b, friends ? 5 : 1);
     }
+    consider_guests(&choice, &total, active);
     for (scene_id_t id = ORIGAMI; id <= GRAVITY; id++) consider(&choice, &total, id, -1, -1, 4);
     int fav = favorite();
     int friend = fav >= 0 && (active & SEAT(fav)) && !roll(4) ? fav : pick(active);
@@ -411,10 +525,11 @@ bool life_tick(bool available) {
         if (m->id == DOT && life.holding && m->t >= 7) return false;
         ++m->t;
         if (m->t == moments[m->id].impact) life_commit(*m);
-        if (m->t < moments[m->id].duration) return false;
+        int duration = m->airborne ? ARRIVE + greetings[m->airborne].duration + LEAVE : moments[m->id].duration;
+        if (m->t < duration) return false;
         if (m->preview) {
             // Hold the last beat briefly, then loop without leaving the theatre.
-            if (m->t >= moments[m->id].duration + 7) m->t = 0;
+            if (m->t >= duration + 7) m->t = 0;
             return false;
         }
         life_cancel();
@@ -456,6 +571,7 @@ bool life_dim(void) {
     return (life.now.id == BLACKOUT && t >= 9 && t < 52) || (life.now.id == GHOST && t > 9 && t < 49);
 }
 bool life_smooth(void) {
+    if (life.now.airborne) return true;
     int t = life.now.t;
     if (!playing() || t < 4 || t > moments[life.now.id].duration - 5) return false;
     switch (life.now.id) {

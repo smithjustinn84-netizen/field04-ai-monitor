@@ -1,8 +1,8 @@
 #pragma once
 #include "stage.h"
 
-// Only the three regular characters have permanent identities. Model routes,
-// desk numbers borrowed by guests, project names and job ids never go to NVS.
+// The album uses character identities. Borrowed desks, routes, model labels,
+// project names and job ids never go to NVS.
 typedef enum {
     STILL,
     SHARE,
@@ -74,7 +74,7 @@ typedef enum {
     BUSTED,
     LIFE_COUNT
 } scene_id_t;
-typedef enum { HIDDEN, BONDS, COLLECTION, GUIDE, TITLES } panel_t;
+typedef enum { HIDDEN, BONDS, COLLECTION, GUIDE, TITLES, GUESTS, GUEST_BONDS } panel_t;
 typedef enum { CEILING, SKETCH, SNAPSHOT, WORKBENCH, PAWS, MESS, EVIDENCE_COUNT } trace_t;
 typedef struct {
     int8_t bond;             // -12 .. 12
@@ -89,10 +89,19 @@ typedef struct {
     friendship_t pair[3]; // Claude/Codex, Codex/Gemini, Gemini/Claude
     uint8_t affection[3], evidence[EVIDENCE_COUNT], photo, stories, last_pilot;
 } scrapbook_t;
+// Slots 1..8 are the established characters, including the silver pilot.
+// Other named models can share its art without inheriting its history.
+enum { EXTRA_GUESTS = 4, GUEST_LIMIT = ROLE_COUNT + EXTRA_GUESTS };
+typedef struct {
+    friendship_t pair[GUEST_LIMIT - 1][AI_COUNT];
+    uint32_t model[EXTRA_GUESTS];
+} guestbook_t;
 typedef struct {
     scene_id_t id;
     int a, b, mask, t, detail;
     bool preview, natural;
+    uint8_t guest, guest_seat;
+    visit_t airborne; // preview of a social call with three full desks
 } moment_t;
 typedef struct {
     int working, idle, finished, regulars, low, awards;
@@ -101,6 +110,11 @@ typedef struct {
 } work_signals_t;
 typedef struct {
     scrapbook_t memory;
+    guestbook_t visitors;
+    int seated[AI_COUNT], selected_guest;
+    uint32_t fallback[EXTRA_GUESTS];
+    char aliases[EXTRA_GUESTS][sizeof(((office_seat_t *)0)->name)];
+    bool other_page;
     moment_t now;
     work_signals_t signals;
     uint32_t random, due, knock_at, left_at;
@@ -117,6 +131,8 @@ extern const cue_t moments[LIFE_COUNT];
 
 static inline int bond_index(int a, int b) { return (4 - a - b) % 3; }
 static inline friendship_t *bond(int a, int b) { return &life.memory.pair[bond_index(a, b)]; }
+static inline role_t guest_role(int guest) { return guest >= ROLE_COUNT ? VISITOR : (role_t)guest; }
+static inline int partner_of(moment_t m) { return m.a == m.guest_seat ? m.b : m.a; }
 static inline bool playing(void) { return life.now.id != STILL; }
 static inline bool rehearsing(void) { return life.now.preview; }
 static inline int duo(int a, int b) { return SEAT(a) | SEAT(b); }
@@ -130,6 +146,17 @@ void life_load(void);
 void life_checkpoint(uint32_t now);
 void life_calendar(const char *date);
 void life_meet(int a, int b, scene_id_t id, int effect, bool plane);
+void friendship_change(friendship_t *f, int a, int b, scene_id_t id, int effect, bool plane);
+void guest_seats(const state_t *s, int eligible);
+const char *guest_name(int guest);
+const friendship_t *guest_bond(int guest, int crew);
+prank_t guest_flight(prank_t p, const dropins_t *v, int regulars);
+void guest_landed(prank_t p, bool reply);
+void guest_commit(moment_t m);
+bool guest_demo(int guest, int crew, scene_id_t id);
+scene_id_t guest_next(scene_id_t id, int crew);
+const char *guest_caption(moment_t m);
+void guest_delivery(int guest, int giver, int recipient, bool peace);
 int life_impact(prank_t p);
 void life_landed(prank_t p, bool natural);
 void life_commit(moment_t m);
@@ -159,6 +186,7 @@ int album_next(scene_id_t id);
 void album_update(void);
 #ifndef ESP_PLATFORM
 void life_test_storage(bool corrupt);
+void life_test_legacy(const scrapbook_t *old);
 int life_writes(void);
 moment_t life_choose(void);
 #endif

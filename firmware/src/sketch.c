@@ -361,7 +361,7 @@ void atmosphere(void) {
 bool sketch_smooth(prank_t p, int t) {
     // Keep the character beats at nine fps. Only moving projectiles and
     // fast grabs get an extra in-between drawing on the 55ms timer.
-    if (p.rider) return t < ARRIVE || t >= ARRIVE + cues[p.kind].duration || guest_smooth(p.kind, t - ARRIVE);
+    if (p.rider) return social_visit(p) || t < ARRIVE || t >= flight_end(p) || guest_smooth(p.kind, t - ARRIVE);
     switch (p.kind) {
     case PLANE:
         return t >= 10 && t < prank_impact(p) + 7;
@@ -458,6 +458,18 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
     if (rehearsing()) {
         for (int i = 0; i < AI_COUNT; i++)
             understudy[i] = (avatar_t){.who = i, .mood = MOOD_IDLE, .scale = 6, .bg = UINT32_MAX};
+        if (life.now.airborne) {
+            int crew = partner_of(life.now);
+            role_t role = guest_role(life.now.guest);
+            p = (prank_t){.kind = signature_of(role, 0),
+                          .rider = role,
+                          .from = PILOT,
+                          .to = crew,
+                          .cast = SEAT(crew),
+                          .outcome = crew == FOX ? RIGHT_WINDOW : 0,
+                          .visit = life.now.airborne};
+        } else if (life.now.guest)
+            understudy[life.now.guest_seat].role = guest_role(life.now.guest);
         actors = understudy;
         absent = 0;
     }

@@ -13,7 +13,7 @@
 #include "bulletin.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.17"
+#define FW "field04-ai 1.18"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];

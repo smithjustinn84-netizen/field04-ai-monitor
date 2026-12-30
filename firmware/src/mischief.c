@@ -17,12 +17,19 @@ const cue_t cues[SCENE_COUNT] = {
     [COFFEE_TRUCE] = {"Coffee truce", 82, -1},
     [SIGNAL_HOME] = {"Signal from home", 82, -1},
 };
+const cue_t greetings[VISIT_COUNT] = {
+    [BRING_GIFT] = {"Gift drop", 46, 26},
+    [OLIVE_BRANCH] = {"Truce?", 50, 31},
+    [SKY_FIVE] = {"Sky high five", 46, 22},
+    [CUP_TUSSLE] = {"Trophy tug", 46, 27},
+};
 int prank_impact(prank_t p) {
+    if (social_visit(p)) return ARRIVE + greetings[p.visit].impact;
     if (p.rider) return ARRIVE + cues[p.kind].impact;
     return p.kind == PLANE && p.outcome == DUCK ? 35 : cues[p.kind].impact;
 }
 int prank_duration(prank_t p) {
-    if (p.rider) return ARRIVE + cues[p.kind].duration + (p.outcome & RETURN_MAIL ? CHASE : 0) + LEAVE;
+    if (p.rider) return flight_end(p) + (p.outcome & RETURN_MAIL ? CHASE : 0) + LEAVE;
     return p.kind == PLANE && p.outcome == DUCK ? 52 : cues[p.kind].duration;
 }
 
@@ -53,6 +60,7 @@ bool can_play(prank_t p, int eligible, bool night) {
     if (!p.cast || (eligible & p.cast) != p.cast) return false;
     if (p.rider)
         return (unsigned)p.rider < ROLE_COUNT && p.from == PILOT && (unsigned)p.to < AI_COUNT &&
+               (unsigned)p.visit < VISIT_COUNT && !(social_visit(p) && (p.outcome & RETURN_MAIL)) &&
                p.cast == SEAT(p.to) && !p.payback && p.kind == signature_of(p.rider, 0);
     if (p.kind == KEYBOARD_CAT) return p.cast & SEAT(bot);
     if (p.kind == COFFEE_TRUCE) return (p.cast & SEAT(bot)) && (p.cast & SEAT(fox));
@@ -149,6 +157,7 @@ void record_dropin(dropins_t *v, prank_t p, int beat) {
         v->last_target = p.to;
         v->other_pranks = 0;
     }
+    if (social_visit(p)) return; // Social calls consume a visit but never earn a revenge plane.
     if (beat == prank_impact(p)) {
         for (int role = SONNET; role < ROLE_COUNT; role++)
             for (int i = 0; i < AI_COUNT; i++)
@@ -156,8 +165,7 @@ void record_dropin(dropins_t *v, prank_t p, int beat) {
         v->score[p.rider][p.to] = 12;
     }
     // A canceled flight doesn't settle a score. The plane has to land.
-    if ((p.outcome & RETURN_MAIL) && beat == ARRIVE + cues[p.kind].duration + MAIL_HIT)
-        v->score[p.rider][p.to] = 0;
+    if ((p.outcome & RETURN_MAIL) && beat == flight_end(p) + MAIL_HIT) v->score[p.rider][p.to] = 0;
 }
 static bool recent(const mischief_t *m, gag_t k) {
     return m->last[0] == k || m->last[1] == k;

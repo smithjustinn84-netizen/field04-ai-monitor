@@ -51,7 +51,7 @@ static void greeting(moment_t m) {
     if (t > 31 && t < 39 && !third)
         for (int i = 0; i < 2; i++) star(x + (i ? 19 : -19), y - 19, 3, GOLD);
 }
-static void parcel(int x, int y, int t) {
+void parcel(int x, int y, int t) {
     chip(x - 13, y - 6, 26, 21, 0xd84160, 0xff8d8b);
     chip(x - 16, y - 11, 32, 10, 0xed5671, 0xffac88);
     paint(x - 2, y - 10, 5, 23, GOLD);
@@ -308,7 +308,17 @@ void life_social(void) {
         greeting(m);
         break;
     case SHARE:
+        if (m.guest) {
+            guest_delivery(m.guest, m.a, m.b, false);
+            break;
+        }
+        offering(m);
+        break;
     case PEACE:
+        if (m.guest) {
+            guest_delivery(m.guest, m.a, m.b, true);
+            break;
+        }
         offering(m);
         break;
     case CHEER:

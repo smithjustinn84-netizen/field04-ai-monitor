@@ -1,4 +1,4 @@
-"""Render the real panel animations. Use --reel, --duets or --flybys for sets of scenes."""
+"""Render real panel animations. Use --reel, --duets, --flybys or --bonds for sets of scenes."""
 import argparse
 import os
 import subprocess
@@ -51,10 +51,25 @@ def encode(paths, output):
                    loop=0, optimize=False)
 
 
-def render(sim, output, reel=False, duets=False, flybys=False, tools=False):
+def render(sim, output, reel=False, duets=False, flybys=False, tools=False, bonds=False):
     output = Path(output)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        if bonds:
+            subprocess.run([str(Path(sim).resolve())], env={**os.environ, "FIELD04_GUEST_BONDS": "1"},
+                           cwd=tmp, check=True)
+            output.mkdir(parents=True, exist_ok=True)
+            for name in ("album", "roster", "bonds"):
+                with (folder / f"guest-{name}.raw").open("rb") as screen:
+                    read(screen).save(output / f"guest-{name}.png")
+            for path in sorted(folder.glob("guest-*.rgb565")):
+                name = path.stem
+                if name.startswith("guest-flight-"):
+                    name = DUETS[int(name.split("-")[-1]) - 1] + "-gift"
+                encode([path], output / (name + ".gif"))
+            encode([folder / f"guest-{name}.rgb565" for name in ("handshake", "trophy")],
+                   output / "guest-friends.gif")
+            return
         if tools:
             env = {**os.environ, "FIELD04_BULLETIN": "1", "FIELD04_TOOLS": "1"}
             subprocess.run([str(Path(sim).resolve())], env=env, cwd=tmp, check=True)
@@ -89,5 +104,6 @@ if __name__ == "__main__":
     mode.add_argument("--reel", action="store_true")
     mode.add_argument("--duets", action="store_true")
     mode.add_argument("--flybys", action="store_true")
+    mode.add_argument("--bonds", action="store_true", help="Guest album, gifts, sky high five and rivalries")
     mode.add_argument("--tools", action="store_true", help="Show all six work cues in the office")
     render(**vars(parser.parse_args()))

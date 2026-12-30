@@ -143,13 +143,14 @@ static void check_flight_matrix(void) {
     for (int r = SONNET; r < ROLE_COUNT; r++)
         for (int bay = 0; bay < 4; bay++) {
             int b = bay == 0 ? AI_CLAUDE : bay == 3 ? AI_GEMINI : AI_CODEX;
-            for (int repeat = 0; repeat < 2; repeat++) {
+            for (int visit = 0; visit <= VISIT_COUNT; visit++) {
                 prank_t p = {.kind = signature_of((role_t)r, 0),
                              .from = PILOT,
                              .to = b,
                              .cast = SEAT(b),
                              .rider = (role_t)r,
-                             .outcome = (bay <= 1 ? RIGHT_WINDOW : 0) | (repeat ? RETURN_MAIL : 0)};
+                             .visit = visit == VISIT_COUNT ? SIGNATURE_VISIT : (visit_t)visit,
+                             .outcome = (bay <= 1 ? RIGHT_WINDOW : 0) | (visit == VISIT_COUNT ? RETURN_MAIL : 0)};
                 office_direct(p);
                 assert(office_current().rider == p.rider);
                 uint32_t sign = 0;
@@ -170,8 +171,8 @@ static void check_flight_matrix(void) {
                             assert(sign == letters);
                         }
                         if (clock_face != patch_hash(324, 16, 152, 70)) {
-                            fprintf(stderr, "Clock overlap, role %d, bay %d, repeat %d, beat %d.%d\n", r, bay, repeat,
-                                    t, half);
+                            fprintf(stderr, "Clock overlap, role %d, bay %d, visit %d, beat %d.%d\n", r, bay, visit, t,
+                                    half);
                             sky_frame("blocked.raw");
                             abort();
                         }
@@ -185,7 +186,7 @@ static void check_flight_matrix(void) {
                 scenes++;
             }
         }
-    assert(scenes == 64);
+    assert(scenes == 32 * (VISIT_COUNT + 1));
     printf("Full office: %u flights, %u beats, %llu panel pixels per beat on average. Clock and nameplates OK.\n",
            scenes, frames, pixels / frames);
     ui_show(0);

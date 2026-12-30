@@ -1,6 +1,6 @@
 // A passing visitor rides the prop layer. The three real desks keep their
 // cached sprites, status lights, usage meters and thread links throughout.
-#include "sketch.h"
+#include "life_art.h"
 #include <string.h>
 
 static void nameplate(int x, int y, const char *name) {
@@ -136,7 +136,10 @@ static void visit(void) {
     int b = p.to, d = p.outcome & RIGHT_WINDOW ? -1 : 1;
     int t = show.t, s = show.sub;
     bool chase = p.outcome & RETURN_MAIL;
-    int end = ARRIVE + cues[p.kind].duration, depart = end + (chase ? CHASE : 0);
+    int end = flight_end(p), depart = end + (chase ? CHASE : 0);
+    int feeling = guest_bond(p.rider, b)->bond;
+    bool close = rehearsing() ? p.visit == SKY_FIVE : feeling >= 4,
+         wary = rehearsing() ? p.visit == CUP_TUSSLE : feeling <= -4;
     pilot = (avatar_t){.role = p.rider, .frame = show.frame, .bg = UINT32_MAX, .mood = MOOD_IDLE};
     show.body[PILOT].av = &pilot;
     show.pad_x = d > 0 ? 81 : ROOM_W - 81;
@@ -146,19 +149,29 @@ static void visit(void) {
         show.pad_x += d * (arc(7, s - 12, 14) - 140 * k * k / 400);
         show.pad_y -= arc(9, s, 17);
         act(PILOT, t < 8 ? POSE_PEEK : POSE_BLISS, d, t, 0, -arc(7, t - 7, 6));
-        act(b, t < 7 ? POSE_NORMAL : POSE_TRACK, -d, t, 0, 0);
+        act(b,
+            t < 7   ? POSE_NORMAL
+            : close ? POSE_BLISS
+            : wary  ? POSE_GLARE
+                    : POSE_TRACK,
+            -d, t, 0, close ? -arc(6, t - 7, 6) : 0);
         cast();
         if (t < 8) contrail(d, s);
         if (t >= 8) {
             wave_hello(d, s);
-            emote(b, QUESTION, t - 8);
+            emote(b, close ? LOVE : wary ? ANGER : QUESTION, t - 8);
         }
         return;
     }
     if (t < end) {
         show.t -= ARRIVE;
         show.sub -= 2 * ARRIVE;
-        guest_sketch();
+        if (p.visit == SKY_FIVE || p.visit == CUP_TUSSLE)
+            sky_greeting(b, d, p.visit == CUP_TUSSLE);
+        else if (social_visit(p))
+            guest_delivery(p.rider, PILOT, b, p.visit == OLIVE_BRANCH);
+        else
+            guest_sketch();
         show.t = t;
         show.sub = s;
         return;
@@ -171,11 +184,18 @@ static void visit(void) {
     if (hit) show.pad_x -= d * arc(12, m - MAIL_HIT, 8);
     int pose = hit ? (m < MAIL_HIT + 4 ? POSE_HIT : POSE_PANIC) : chase && m >= 7 ? POSE_PEEK : POSE_LAUGH;
     act(PILOT, pose, leave >= 4 ? -d : d, hit ? m - MAIL_HIT : m, 0, hit ? -arc(14, m - MAIL_HIT, 7) : 0);
-    int reaction = chase ? (m < 4 ? POSE_GLARE : m < 7 ? POSE_THROW : hit ? POSE_LAUGH : POSE_TRACK) : POSE_GLARE;
+    int reaction = chase                      ? (m < 4   ? POSE_GLARE
+                                                 : m < 7 ? POSE_THROW
+                                                 : hit   ? POSE_LAUGH
+                                                         : POSE_TRACK)
+                   : p.visit == CUP_TUSSLE    ? POSE_SQUINT
+                   : social_visit(p) || close ? POSE_BLISS
+                                              : POSE_GLARE;
     act(b, leave >= 8 ? POSE_NORMAL : reaction, -d, m, chase ? -d * arc(8, m - 2, 6) : 0,
         hit ? -arc(6, m - MAIL_HIT, 7) : 0);
     cast();
     if (chase) send_back(b, d, m, s - 2 * end);
+    if (social_visit(p) && leave < 7) emote(b, p.visit == CUP_TUSSLE ? DOTS : LOVE, leave);
     if (leave >= 5 && leave < 13) contrail(-d, u);
 }
 

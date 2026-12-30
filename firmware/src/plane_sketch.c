@@ -41,10 +41,15 @@ static void single(void) {
     bool duck = p.outcome == DUCK, caught = p.outcome == CATCH;
     int victim = duck ? 3 - a - b : b;
     windup(a, b, t);
-    // The regulars learn who folds dangerous stationery. Guest avatars
-    // have their own visit history and never inherit the desk's feelings.
-    bool familiar = (life.signals.regulars & duo(a, b)) == duo(a, b);
-    if (familiar && t >= 4 && t < 14 && (bond(a, b)->bond <= -4 || (b == BOT && bond(a, b)->hits)))
+    // Recognize the thrower, wherever the guest is sitting this time.
+    const friendship_t *pair = NULL;
+    if ((life.signals.regulars & duo(a, b)) == duo(a, b))
+        pair = bond(a, b);
+    else if (life.signals.regulars & SEAT(b))
+        pair = guest_bond(life.seated[a], b);
+    else if (life.signals.regulars & SEAT(a))
+        pair = guest_bond(life.seated[b], a);
+    if (pair && t >= 4 && t < 14 && (pair->bond <= -4 || (b == BOT && !life.seated[b] && pair->hits)))
         act(b, POSE_GLARE, -d, t, 3 * d, 0);
     if (duck && t >= 15 && t < 33) {
         int drop = lerp(0, 34, t - 17, 4) - lerp(0, 34, t - 24, 5);
@@ -71,7 +76,7 @@ static void single(void) {
         int k = t - land, x = DESK_X(b) - 32 * d, y = 124 + lerp(0, 33, k - 7, 6);
         hand(b, DESK_X(b) - d * 16, 148, x, y + 4, 0);
         plane(x - d * 5, y, d, 1, 3, false);
-        if (k >= 3) emote(a, familiar && bond(a, b)->bond >= 4 ? LOVE : QUESTION, k - 3);
+        if (k >= 3) emote(a, pair && pair->bond >= 4 ? LOVE : QUESTION, k - 3);
     } else if (!caught)
         bounce(a, victim, show.sub - 2 * land);
     if (duck && t >= 28 && t < 35) emote(b, DOTS, t - 28);

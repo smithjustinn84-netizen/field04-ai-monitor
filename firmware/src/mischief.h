@@ -40,13 +40,16 @@ typedef enum {
 enum { BONK, CATCH, DUCK };
 // A drop-in is one extra stage actor, never a fourth desk or app.
 enum { PILOT = AI_COUNT, ARRIVE = 14, LEAVE = 15, MAIL_HIT = 13, CHASE = 18 };
-enum { RIGHT_WINDOW = 1, RETURN_MAIL = 2 }; // outcome flags for a flying guest
+enum { RIGHT_WINDOW = 1, RETURN_MAIL = 2 }; // flying guest flags
+typedef enum { SIGNATURE_VISIT, BRING_GIFT, OLIVE_BRANCH, SKY_FIVE, CUP_TUSSLE, VISIT_COUNT } visit_t;
 typedef struct {
     gag_t kind;
     int from, to, cast, outcome;
     bool payback;
     role_t rider;
+    visit_t visit;
 } prank_t;
+static inline bool social_visit(prank_t p) { return p.rider && p.visit != SIGNATURE_VISIT; }
 typedef struct {
     unsigned seen;
     role_t last;
@@ -69,6 +72,10 @@ typedef struct {
     int duration, impact; // 110ms acting beats; impact commits the joke to memory.
 } cue_t;
 extern const cue_t cues[SCENE_COUNT];
+extern const cue_t greetings[VISIT_COUNT];
+static inline int flight_end(prank_t p) {
+    return ARRIVE + (social_visit(p) ? greetings[p.visit].duration : cues[p.kind].duration);
+}
 
 #define SEAT(i) (1 << (i))
 static inline bool is_signature(gag_t k) { return k >= INKOGNITO && k < GAG_COUNT; }

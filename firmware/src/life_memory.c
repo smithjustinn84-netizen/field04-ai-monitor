@@ -7,65 +7,96 @@
 #include <nvs.h>
 #endif
 
+// 1.16 and 1.17 both used this layout. Read it in place and upgrade on
+// the next real save, even when none of the old crew have met a guest yet.
 typedef struct {
     uint32_t version;
     scrapbook_t data;
     uint32_t check;
+} legacy_t;
+typedef struct {
+    uint32_t version;
+    scrapbook_t data;
+    guestbook_t visitors;
+    uint32_t check;
 } save_t;
-
-static uint32_t checksum(const save_t *s) {
-    // Accidental-corruption check, over the schema and counters only.
+typedef union {
+    legacy_t old;
+    save_t current;
+} album_t;
+_Static_assert(sizeof(legacy_t) == 64, "Keep the original album readable");
+_Static_assert(sizeof(save_t) <= 768, "Keep the social album small");
+static uint32_t checksum(const void *s, size_t len) {
     uint32_t h = 2166136261u;
-    const unsigned char *p = (const unsigned char *)s;
-    for (size_t i = 0; i < offsetof(save_t, check); ++i) h = (h ^ p[i]) * 16777619u;
+    const unsigned char *p = s;
+    for (size_t i = 0; i < len; ++i) h = (h ^ p[i]) * 16777619u;
     return h;
 }
 #ifdef ESP_PLATFORM
-static bool store(save_t *s, bool write) {
+static size_t store(album_t *s, bool write) {
     nvs_handle_t handle;
-    if (nvs_open("office_life", write ? NVS_READWRITE : NVS_READONLY, &handle) != ESP_OK) return false;
-    size_t count = sizeof *s;
+    if (nvs_open("office_life", write ? NVS_READWRITE : NVS_READONLY, &handle) != ESP_OK) return 0;
+    size_t count = sizeof s->current;
     bool ok = write ? nvs_set_blob(handle, "album", s, count) == ESP_OK && nvs_commit(handle) == ESP_OK
-                    : nvs_get_blob(handle, "album", s, &count) == ESP_OK && count == sizeof *s;
+                    : nvs_get_blob(handle, "album", s, &count) == ESP_OK;
     nvs_close(handle);
-    return ok;
+    return ok ? count : 0;
 }
 #else
-static save_t slot;
+static album_t slot;
+static size_t stored;
 static int writes;
-static bool store(save_t *s, bool write) {
+static size_t store(album_t *s, bool write) {
     if (write) {
         slot = *s;
+        stored = sizeof slot.current;
         writes++;
     } else
         *s = slot;
-    return true;
+    return stored;
 }
 void life_test_storage(bool corrupt) {
-    if (corrupt)
-        slot.check ^= 1;
-    else {
-        slot = (save_t){0};
+    if (corrupt) {
+        if (stored == sizeof slot.old)
+            slot.old.check ^= 1;
+        else
+            slot.current.check ^= 1;
+    } else {
+        slot = (album_t){0};
+        stored = 0;
         writes = 0;
     }
+}
+void life_test_legacy(const scrapbook_t *old) {
+    life_test_storage(false);
+    slot.old = (legacy_t){.version = 1, .data = *old};
+    slot.old.check = checksum(&slot.old, offsetof(legacy_t, check));
+    stored = sizeof slot.old;
 }
 int life_writes(void) { return writes; }
 #endif
 
 void life_load(void) {
-    save_t s = {0};
-    if (store(&s, false) && s.version == 1 && s.check == checksum(&s)) {
-        life.memory = s.data;
-        life.saved = true;
-        life.saved_at = lv_tick_get();
-    }
+    album_t s = {0};
+    size_t count = store(&s, false);
+    if (count == sizeof s.current && s.current.version == 2 &&
+        s.current.check == checksum(&s.current, offsetof(save_t, check))) {
+        life.memory = s.current.data;
+        life.visitors = s.current.visitors;
+    } else if (count == sizeof s.old && s.old.version == 1 &&
+               s.old.check == checksum(&s.old, offsetof(legacy_t, check))) {
+        life.memory = s.old.data;
+    } else
+        return;
+    life.saved = true;
+    life.saved_at = lv_tick_get();
 }
 void life_checkpoint(uint32_t now) {
-    // Save the first memory, then coalesce even hours of animation into
-    // at most two small writes per hour. Bound the retry rate on failure too.
+    // One atomic write for both rosters. Coalesce small changes and
+    // bound retries on failure to the same 30 minute interval.
     if (!life.dirty || (life.saved && now - life.saved_at < 1800000u)) return;
-    save_t s = {.version = 1, .data = life.memory};
-    s.check = checksum(&s);
+    album_t s = {.current = {.version = 2, .data = life.memory, .visitors = life.visitors}};
+    s.current.check = checksum(&s.current, offsetof(save_t, check));
     life.saved_at = now;
     life.saved = true;
     if (store(&s, true)) life.dirty = false;
@@ -89,6 +120,19 @@ static int day_number(const char *date) {
     }
     return 0;
 }
+static void age_pair(friendship_t *f, int days, int grace) {
+    // Visitors can go several days between flights. Give them a little
+    // longer to come back, then drift one point per three missed days.
+    int before = f->quiet, after = before + days;
+    int decay = grace ? (LV_MAX(0, after - grace) / 3 - LV_MAX(0, before - grace) / 3) : days - (before == 0);
+    f->bond = f->bond < 0 ? -minus(-f->bond, decay) : minus(f->bond, decay);
+    f->morning = f->bond;
+    f->balance = 0;
+    f->cheers = 0;
+    f->quiet = LV_MIN(255, after);
+    f->hits = minus(f->hits, grace ? decay : days - 1);
+    if (f->quiet >= 3 + grace) f->offender = 0;
+}
 void life_calendar(const char *date) {
     scrapbook_t *m = &life.memory;
     int today = day_number(date);
@@ -98,15 +142,11 @@ void life_calendar(const char *date) {
         // A timezone correction or a stale sample mustn't grant another day.
         if (delta >= 364) return;
         for (int i = 0; i < 3; i++) {
-            friendship_t *f = &m->pair[i];
-            int decay = LV_MIN(12, delta - (f->quiet == 0));
-            f->bond = f->bond < 0 ? -minus(-f->bond, decay) : minus(f->bond, decay);
-            f->morning = f->bond;
-            f->balance = 0;
-            f->cheers = 0;
-            f->quiet = LV_MIN(255, f->quiet + delta);
-            f->hits = minus(f->hits, delta - 1);
-            if (f->quiet >= 3) f->offender = 0;
+            age_pair(&m->pair[i], delta, 0);
+            for (int g = 1; g < GUEST_LIMIT; g++) {
+                friendship_t *f = &life.visitors.pair[g - 1][i];
+                if (f->meetings) age_pair(f, delta, 4);
+            }
             m->affection[i] = minus(m->affection[i], delta);
         }
         m->stories = 0;
@@ -152,7 +192,9 @@ static void affection(int i, int n) {
 }
 void life_meet(int a, int b, scene_id_t id, int effect, bool plane) {
     if (a == b || (unsigned)a >= 3 || (unsigned)b >= 3) return;
-    friendship_t *f = bond(a, b);
+    friendship_change(bond(a, b), a, b, id, effect, plane);
+}
+void friendship_change(friendship_t *f, int a, int b, scene_id_t id, int effect, bool plane) {
     if ((!f->meetings || f->quiet) && f->meetings < 255) f->meetings++;
     f->quiet = 0;
     // A pair can cool off or reconcile immediately, but close friendships
@@ -189,7 +231,11 @@ int life_impact(prank_t p) {
     return prank_impact(p);
 }
 void life_landed(prank_t p, bool natural) {
-    if (!natural || p.rider || p.kind == QUIET || (p.cast & ~life.signals.regulars)) return;
+    if (!natural || p.kind == QUIET) return;
+    if (p.rider || (p.cast & ~life.signals.regulars)) {
+        guest_landed(p, false);
+        return;
+    }
     int a = p.from, b = p.to;
     if (p.kind == WAR) {
         life.dirty |= life.memory.last_pilot != b;
@@ -226,6 +272,10 @@ void life_landed(prank_t p, bool natural) {
 }
 void life_commit(moment_t m) {
     if (m.preview || !m.natural) return;
+    if (m.guest) {
+        guest_commit(m);
+        return;
+    }
     int a = m.a, b = m.b;
     switch (m.id) {
     case SHARE:

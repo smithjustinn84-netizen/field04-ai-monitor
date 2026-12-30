@@ -145,11 +145,13 @@ static bool ready(void) {
 }
 static void controls(void) {
     bool caught = prank.kind == BOSS && beat >= cues[BOSS].impact;
-    bool story = prank.kind >= KEYBOARD_CAT;
+    bool story = prank.kind >= KEYBOARD_CAT || social_visit(prank);
     bool demo = rehearsing();
     bool free = !gallery.page && !prank.kind && !demo && !life.panel;
     visible(album, !paused && !prank.kind && !gallery.page);
-    update_label(lv_obj_get_child(album, 0), demo ? "< Scenes" : life.panel ? "Close" : "Life");
+    update_label(lv_obj_get_child(album, 0), demo         ? (life.now.guest ? "< Bonds" : "< Scenes")
+                                             : life.panel ? "Close"
+                                                          : "Life");
     visible(preview_name, demo);
     visible(preview_badge, demo);
     visible(replay, demo);
@@ -157,7 +159,7 @@ static void controls(void) {
     visible(done, demo);
     visible(back, !demo);
     visible(clock_label, !gallery.page && !life.panel && !demo);
-    if (demo) update_label(preview_name, moments[life.now.id].caption);
+    if (demo) update_label(preview_name, life.now.guest ? guest_caption(life.now) : moments[life.now.id].caption);
     // Small single-desk routines leave neighbouring job links in place.
     // Flights, group action and window gestures need the full skyline.
     bool small = (life.now.id >= ORIGAMI && life.now.id <= GRAVITY) || life.now.id == MANY_HANDS ||
@@ -176,8 +178,10 @@ static void controls(void) {
     visible(caption, prank.kind != QUIET);
     update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : ready() ? "Prank" : "Visit");
     bool recall = prank.payback && (!is_signature(prank.kind) || beat < 9);
-    bool chased = prank.rider && (prank.outcome & RETURN_MAIL) && beat >= ARRIVE + cues[prank.kind].duration;
+    bool chased = prank.rider && (prank.outcome & RETURN_MAIL) && beat >= flight_end(prank);
     if (prank.rider && beat < ARRIVE) update_label(caption, "Dropping in!");
+    else if (social_visit(prank))
+        update_label(caption, greetings[prank.visit].caption);
     else if (chased) update_label(caption, "Return mail!");
     else if (prank.kind) update_label(caption, caught ? "Hard at work" : recall ? "Payback!" : cues[prank.kind].caption);
 }
@@ -298,7 +302,9 @@ void office_invite(void) {
 static void play_prank(bool plane_only, bool automatic) {
     if (!active || paused || gallery.page || prank.kind || exit_in) return;
     if (!plane_only && regulars && (!ready() || visit_due(&book, &flights))) {
-        begin_event(choose_dropin(&book, &flights, regulars, actors), automatic);
+        prank_t flight = choose_dropin(&book, &flights, regulars, actors);
+        if (automatic) flight = guest_flight(flight, &flights, regulars);
+        begin_event(flight, automatic);
         return;
     }
     if (!ready()) return;
@@ -353,7 +359,7 @@ static void tap_play(lv_event_t *e) {
         office_invite();
         return;
     }
-    if (prank.kind >= KEYBOARD_CAT) {
+    if (prank.kind >= KEYBOARD_CAT || social_visit(prank)) {
         rest();
         render();
     } else if (prank.kind)
@@ -376,12 +382,23 @@ static void demo_or_album(int id, int a, int b, panel_t page) {
     render();
 }
 void office_life(int id) { demo_or_album(id, -1, -1, BONDS); }
+static void preview_guest(scene_id_t id, int crew) {
+    if (!active || paused || exit_in || !guest_demo(life.selected_guest, crew, id)) return;
+    album_at = lv_tick_get();
+    window_press = false;
+    album_open(HIDDEN);
+    controls();
+    render();
+}
 static void album_control(lv_event_t *e) {
     lv_obj_t *button = lv_event_get_current_target(e);
     if (button == album)
-        demo_or_album(0, -1, -1, rehearsing() ? TITLES : life.panel ? HIDDEN : BONDS);
+        demo_or_album(0, -1, -1, rehearsing() ? (life.now.guest ? GUEST_BONDS : TITLES) : life.panel ? HIDDEN : BONDS);
     else if (rehearsing()) {
-        if (button == next_scene)
+        if (life.now.guest && (button == replay || button == next_scene)) {
+            int crew = partner_of(life.now);
+            preview_guest(button == replay ? life.now.id : guest_next(life.now.id, crew), crew);
+        } else if (button == next_scene)
             office_life(album_next(life.now.id));
         else if (button == replay)
             demo_or_album(life.now.id, life.now.a, life.now.b, HIDDEN);
@@ -506,10 +523,22 @@ static void tap_room(lv_event_t *e) {
     if (petting || life.panel != pressed_panel || pressed_preview != (rehearsing() ? life.now.id : STILL)) return;
     if (life.panel && start_point.y < 360) {
         if (pt.y >= 360 || abs(pt.y - start_point.y) > 32 || abs(pt.x - start_point.x) > 76) return;
-        int i = life.panel == BONDS && pt.y >= 54 ? (pt.y - 54) / 77 : -1;
+        bool visitor = life.panel == GUEST_BONDS;
+        int i = (visitor || life.panel == BONDS) && pt.y >= 54 ? (pt.y - 54) / 77 : -1;
+        // A short swipe across two neighbouring cards is not a selection.
+        if (life.panel == GUESTS || visitor) {
+            if ((pt.y < 54) != (start_point.y < 54)) return;
+            if (pt.y >= 54) {
+                int stride = visitor ? 77 : 60;
+                if ((pt.y - 54) / stride != (start_point.y - 54) / stride) return;
+                if (!visitor && pt.y < 294 && (pt.x < 400) != (start_point.x < 400)) return;
+            }
+        }
         int id = album_tap(pt.x, pt.y);
         album_at = lv_tick_get();
-        if (id)
+        if (id && visitor)
+            preview_guest(id, i);
+        else if (id)
             demo_or_album(id, i, i < 0 ? -1 : (i + 1) % 3, HIDDEN);
         else {
             controls();
@@ -579,14 +608,16 @@ void office_tick(void) {
         beat++;
         if (life.purr > 0) life.purr--;
         record_dropin(&flights, prank, beat);
-        if (prank.rider && (beat == ARRIVE || beat == ARRIVE + cues[prank.kind].duration)) controls();
+        if (prank.rider && (beat == ARRIVE || beat == flight_end(prank))) controls();
         if (prank.payback && is_signature(prank.kind) && beat == 9) controls();
-        if (beat == prank_impact(prank)) {
+        if (beat == prank_impact(prank) && !social_visit(prank)) {
             if (prank.kind > QUIET && prank.kind < GAG_COUNT) ui_prank_landed();
             remember_prank(guests ? &visit : &book, prank);
             controls();
         }
         if (beat == life_impact(prank)) life_landed(prank, natural);
+        if (natural && prank.rider && (prank.outcome & RETURN_MAIL) && beat == flight_end(prank) + MAIL_HIT)
+            guest_landed(prank, true);
         if (beat >= prank_duration(prank)) {
             if (prank.kind < GAG_COUNT) rest();
             else {
@@ -653,7 +684,8 @@ int office_throw_step(void) {
 }
 const char *office_action(void) {
     if (life.panel) return "Office life";
-    if (playing()) return moments[life.now.id].caption;
+    if (playing()) return life.now.guest ? guest_caption(life.now) : moments[life.now.id].caption;
+    if (social_visit(prank)) return greetings[prank.visit].caption;
     if (gallery.cue.kind) return "Guest preview";
     if (gallery.page) return gallery.page == 1 ? "Guest preview 1" : "Guest preview 2";
     return prank.kind ? cues[prank.kind].caption : "";
@@ -673,6 +705,7 @@ void office_sky_time(uint32_t tick) {
 void office_direct(prank_t p) {
     begin(p);
 }
+void office_automatic(prank_t p) { begin_event(p, true); }
 void office_in_between(void) {
     halfway(glide);
 }
@@ -834,9 +867,17 @@ void office_sync(const state_t *s, bool alert) {
     }
     paused = blocked;
     bool was_ready = ready(), had_regular = regulars != 0;
+    bool roster_changed = eligible != seats;
     eligible = blocked ? 0 : seats;
     regulars = eligible & ~models & ~borrowed;
+    guest_seats(s, eligible);
     life_signals(s, regulars, finished, cups, blocked);
+    if (!blocked && !handoff && roster_changed &&
+        (life.panel == GUESTS || (life.panel == GUEST_BONDS && life.other_page))) {
+        // Don't let a disappearing temporary label redirect a pending tap.
+        pressed_panel = HIDDEN;
+        album_open(GUESTS);
+    }
     if ((life.panel && (blocked || handoff)) || (playing() && (handoff || !life_valid()))) {
         album_open(HIDDEN);
         life_cancel();

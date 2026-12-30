@@ -68,6 +68,7 @@ static void motion(state_t s) {
 #include "check_flybys.h"
 #include "check_work.h"
 #include "check_life.h"
+#include "check_guest_bonds.h"
 #include "check_bulletin.h"
 
 static bool has_plane(void) {
@@ -90,6 +91,11 @@ static void office_demo(state_t s) {
     tap(503,20,"");
     assert(office_visible());
     if (getenv("FIELD04_LIFE")) {record_life();return;}
+    if (getenv("FIELD04_GUEST_BONDS")) {
+        if (!strcmp(getenv("FIELD04_GUEST_BONDS"), "test")) check_guest_bonds();
+        else record_guest_bonds();
+        return;
+    }
     if (getenv("FIELD04_SOAK")) {soak_life();return;}
     save("office-day.raw");
     strcpy(s.time,"18:20"); ui_update(&s); save("office-dusk.raw");
@@ -187,6 +193,7 @@ static void office_demo(state_t s) {
     check_life_work();
     check_life_touches();
     check_life_frames();
+    check_guest_bonds();
     check_bulletin(s);
     lv_indev_delete(in);
 }
@@ -226,7 +233,8 @@ int main(void) {
     for (int i = 0; i < 120; i++) { ms += 1000; s.cpu = 8 + (i * 7 % 23) + (i > 60 && i < 80 ? 45 : 0); ui_update(&s); }
     s.cpu = 12; ui_update(&s); run(12); save("1-ai.raw");
     office_demo(s);
-    if (getenv("FIELD04_OFFICE") || getenv("FIELD04_REEL") || getenv("FIELD04_LIFE") || getenv("FIELD04_SOAK") || getenv("FIELD04_BULLETIN")) return 0;
+    if (getenv("FIELD04_OFFICE") || getenv("FIELD04_REEL") || getenv("FIELD04_LIFE") || getenv("FIELD04_SOAK") ||
+        getenv("FIELD04_BULLETIN") || getenv("FIELD04_GUEST_BONDS")) return 0;
     ui_update(&s);
     if (getenv("FIELD04_MOTION")) { motion(s); return 0; }
     ui_show(1); save("2-sessions.raw"); ui_show(2); save("3-mac.raw"); ui_show(3); save("4-controls.raw");

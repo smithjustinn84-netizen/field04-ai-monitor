@@ -526,6 +526,8 @@ static void soak_life(void) {
     state_t s;
     life_fixture(&s);
     int days = 7, events = 0, pets = 0, rare = 0, pranks = 0, streaks = 0, shields = 0, peace = 0;
+    bool splits = getenv("FIELD04_SPLITS") != NULL;
+    int seated = 0, calls = 0;
     int before = 0, observed[3] = {0};
     for (int day = 0; day < days; day++) {
         if (getenv("FIELD04_PLUS")) {
@@ -560,7 +562,16 @@ static void soak_life(void) {
                 }
                 if (i > 0 && i % 3000 == 0) s.wins[1]++;
                 if (i % 4800 == 0 && i > 0) s.ai[2].mood = MOOD_WAITING;
-                ui_update(&s);
+                state_t shown = s;
+                if (splits) {
+                    // Each workday alternates a full house with model desks,
+                    // keeping the guest identity while roles change chairs.
+                    int period = (i / 3600) % 6;
+                    if (period == 1) sample_split(&shown, 0, 2, "Opus", "Sonnet");
+                    if (period == 3) sample_split(&shown, 2, 0, "Neon", "Carbon");
+                    if (period == 5) sample_split(&shown, 0, 1, "Sonnet", day % 2 ? "Opus" : "Luna");
+                }
+                ui_update(&shown);
                 if (life.blocked) assert(!playing() && !office_current().kind);
             }
             office_tick();
@@ -577,11 +588,23 @@ static void soak_life(void) {
                     streaks += id == WIN_STREAK;
                     shields += id == SHIELD;
                     peace += id == PEACE;
-                    if (id == SHIELD) assert(bond(life.now.a, life.now.b)->hits >= 2);
-                    if (id == PEACE) assert(bond(life.now.a, life.now.b)->offender == life.now.a + 1);
+                    if (life.now.guest) {
+                        seated++;
+                        const friendship_t *f = guest_bond(life.now.guest, partner_of(life.now));
+                        if (id == SHIELD) assert(f->hits >= 2 && life.now.a == AI_CODEX);
+                        if (id == HANDSHAKE) assert(f->bond >= 4);
+                        if (id == PEACE)
+                            assert(f->offender == 1 + (life.now.a == life.now.guest_seat ? PILOT : life.now.a));
+                    } else {
+                        if (id == SHIELD) assert(bond(life.now.a, life.now.b)->hits >= 2);
+                        if (id == PEACE) assert(bond(life.now.a, life.now.b)->offender == life.now.a + 1);
+                    }
                 }
             }
-            if (office_current().kind && !office_beat() && office_current().kind < GAG_COUNT) pranks++;
+            if (office_current().kind && !office_beat() && office_current().kind < GAG_COUNT) {
+                if (social_visit(office_current())) calls++;
+                else pranks++;
+            }
         }
         office_life(0);
         lv_refr_now(NULL);
@@ -606,4 +629,6 @@ static void soak_life(void) {
         "Life soak: 14 office hours, %d events, %d pranks, %d rare, %d cat, %d streaks, %d shields, %d peace gifts, bonds %d/%d/%d.\n",
         events, pranks, rare, pets, streaks, shields, peace, observed[0], observed[1], observed[2]);
     assert(life_writes() <= 5 * days && events > 550 && rare > 5 && pets > 35 && pranks > 250 && peace > 1);
+    printf("Guest encounters: %d seated scenes and %d social flights.\n", seated, calls);
+    assert(calls && (splits ? seated > 50 : !seated));
 }
