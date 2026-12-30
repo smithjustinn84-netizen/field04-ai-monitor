@@ -38,11 +38,22 @@ typedef enum {
     SCENE_COUNT
 } gag_t;
 enum { BONK, CATCH, DUCK };
+// A drop-in is one extra stage actor, never a fourth desk or app.
+enum { PILOT = AI_COUNT, ARRIVE = 14, LEAVE = 15, MAIL_HIT = 13, CHASE = 18 };
+enum { RIGHT_WINDOW = 1, RETURN_MAIL = 2 }; // outcome flags for a flying guest
 typedef struct {
     gag_t kind;
     int from, to, cast, outcome;
     bool payback;
+    role_t rider;
 } prank_t;
+typedef struct {
+    unsigned seen;
+    role_t last;
+    int last_target;
+    uint8_t other_pranks;
+    uint8_t score[ROLE_COUNT][AI_COUNT]; // remaining visits to remember an actual hit
+} dropins_t;
 typedef struct {
     uint8_t age, delay;
     gag_t cause;
@@ -67,6 +78,9 @@ uint32_t next_delay(mischief_t *m);
 prank_t choose_prank(mischief_t *m, int eligible, bool night, bool plane_only);
 gag_t signature_of(role_t role, int desk);
 bool fits_pair(prank_t p, const avatar_t actors[AI_COUNT]);
+bool visit_due(mischief_t *rng, const dropins_t *visits);
+prank_t choose_dropin(mischief_t *rng, const dropins_t *visits, int regulars, const avatar_t actors[AI_COUNT]);
+void record_dropin(dropins_t *visits, prank_t p, int beat);
 prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only,
                        const avatar_t actors[AI_COUNT], int requested);
 prank_t next_story(int regulars, bool night, gag_t after);

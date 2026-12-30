@@ -18,9 +18,11 @@ const cue_t cues[SCENE_COUNT] = {
     [SIGNAL_HOME] = {"Signal from home", 82, -1},
 };
 int prank_impact(prank_t p) {
+    if (p.rider) return ARRIVE + cues[p.kind].impact;
     return p.kind == PLANE && p.outcome == DUCK ? 35 : cues[p.kind].impact;
 }
 int prank_duration(prank_t p) {
+    if (p.rider) return ARRIVE + cues[p.kind].duration + (p.outcome & RETURN_MAIL ? CHASE : 0) + LEAVE;
     return p.kind == PLANE && p.outcome == DUCK ? 52 : cues[p.kind].duration;
 }
 
@@ -39,9 +41,8 @@ uint32_t next_delay(mischief_t *m) {
 
 static int pick(mischief_t *m, int mask) {
     int n = roll(m, __builtin_popcount((unsigned)mask));
-    for (int i = 0; i < AI_COUNT; i++)
-        if ((mask & SEAT(i)) && n-- == 0) return i;
-    return 0;
+    while (n-- > 0) mask &= mask - 1;
+    return __builtin_ctz((unsigned)mask);
 }
 static prank_t pair(gag_t kind, int from, int to) {
     return (prank_t){.kind = kind, .from = from, .to = to, .cast = SEAT(from) | SEAT(to)};
@@ -50,6 +51,9 @@ static const int fox = AI_CLAUDE, bot = AI_CODEX, alien = AI_GEMINI;
 
 bool can_play(prank_t p, int eligible, bool night) {
     if (!p.cast || (eligible & p.cast) != p.cast) return false;
+    if (p.rider)
+        return (unsigned)p.rider < ROLE_COUNT && p.from == PILOT && (unsigned)p.to < AI_COUNT &&
+               p.cast == SEAT(p.to) && !p.payback && p.kind == signature_of(p.rider, 0);
     if (p.kind == KEYBOARD_CAT) return p.cast & SEAT(bot);
     if (p.kind == COFFEE_TRUCE) return (p.cast & SEAT(bot)) && (p.cast & SEAT(fox));
     if (p.kind == SIGNAL_HOME) return p.cast & SEAT(alien);
@@ -94,8 +98,66 @@ gag_t signature_of(role_t role, int desk) {
 }
 bool fits_pair(prank_t p, const avatar_t actors[AI_COUNT]) {
     int a = p.from, b = p.to;
+    if (p.rider) {
+        if (!can_play(p, (1 << AI_COUNT) - 1, false) || actors[b].role) return false;
+        for (int i = 0; i < AI_COUNT; i++)
+            if (actors[i].role == p.rider) return false;
+        return true;
+    }
     return (unsigned)a < AI_COUNT && (unsigned)b < AI_COUNT && a != b && p.cast == (SEAT(a) | SEAT(b)) &&
            (actors[a].role || actors[b].role) && p.kind == signature_of(actors[a].role, a);
+}
+// Share the existing prank timer. The first visitor can arrive on either
+// of the first two opportunities, then one to three other pranks intervene.
+bool visit_due(mischief_t *rng, const dropins_t *v) {
+    if (!v->last) return v->other_pranks || !roll(rng, 2);
+    return v->other_pranks >= 3 || (v->other_pranks && !roll(rng, 4 - v->other_pranks));
+}
+prank_t choose_dropin(mischief_t *rng, const dropins_t *v, int regulars, const avatar_t actors[AI_COUNT]) {
+    unsigned available = ((1u << ROLE_COUNT) - 1) & ~1u;
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (actors[i].role) regulars &= ~SEAT(i);
+        available &= ~(1u << actors[i].role);
+    }
+    if (!regulars || !available) return (prank_t){0};
+    // Draw without replacement. A seated model cannot also fly in.
+    unsigned remaining = available & ~v->seen;
+    if (!remaining) remaining = available & ~(1u << v->last);
+    if (!remaining) remaining = available;
+    role_t rider = (role_t)pick(rng, remaining);
+    int recall = 0;
+    for (int i = 0; i < AI_COUNT; i++)
+        if (v->score[rider][i]) recall |= SEAT(i);
+    int choices = regulars;
+    if ((recall & regulars) && roll(rng, 3)) choices &= recall;
+    if (v->last && (choices & ~SEAT(v->last_target))) choices &= ~SEAT(v->last_target);
+    int target = pick(rng, choices);
+    bool right = target == fox || (target == bot && roll(rng, 2));
+    return (prank_t){.kind = signature_of(rider, 0), .from = PILOT, .to = target, .cast = SEAT(target),
+                     .outcome = (right ? RIGHT_WINDOW : 0) | (v->score[rider][target] ? RETURN_MAIL : 0),
+                     .rider = rider};
+}
+void record_dropin(dropins_t *v, prank_t p, int beat) {
+    if (!p.rider) {
+        if (p.kind && p.kind < GAG_COUNT && beat == prank_impact(p) && v->other_pranks < 3) v->other_pranks++;
+        return;
+    }
+    if (!beat) {
+        if (v->seen & (1u << p.rider)) v->seen = 0;
+        v->seen |= 1u << p.rider;
+        v->last = p.rider;
+        v->last_target = p.to;
+        v->other_pranks = 0;
+    }
+    if (beat == prank_impact(p)) {
+        for (int role = SONNET; role < ROLE_COUNT; role++)
+            for (int i = 0; i < AI_COUNT; i++)
+                if (v->score[role][i]) v->score[role][i]--;
+        v->score[p.rider][p.to] = 12;
+    }
+    // A canceled flight doesn't settle a score. The plane has to land.
+    if ((p.outcome & RETURN_MAIL) && beat == ARRIVE + cues[p.kind].duration + MAIL_HIT)
+        v->score[p.rider][p.to] = 0;
 }
 static bool recent(const mischief_t *m, gag_t k) {
     return m->last[0] == k || m->last[1] == k;
@@ -244,7 +306,7 @@ static void wronged(mischief_t *m, int victim, int culprit, gag_t cause) {
 }
 
 void remember_prank(mischief_t *m, prank_t p) {
-    if (p.kind >= GAG_COUNT) return;  // A friendly visit never spends or creates a grudge.
+    if (p.rider || p.kind >= GAG_COUNT) return;  // Flying guests and friendly stories have separate casts.
     m->last[2] = m->last[1];
     m->last[1] = m->last[0];
     m->last[0] = p.kind;

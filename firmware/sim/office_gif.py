@@ -1,4 +1,4 @@
-"""Render the real panel animations. Use --reel or --duets for sets of scenes."""
+"""Render the real panel animations. Use --reel, --duets or --flybys for sets of scenes."""
 import argparse
 import os
 import subprocess
@@ -18,6 +18,7 @@ DUETS = (
     "sonnet", "neon", "fable", "opus", "carbon", "astra", "sol", "visitor",
     "claude", "codex", "gemini", "guest-theatre", "guest-payback",
 )
+FLYBYS = DUETS[:8] + ("return-mail",)
 
 
 def read(stream):
@@ -50,15 +51,19 @@ def encode(paths, output):
                    loop=0, optimize=False)
 
 
-def render(sim, output, reel=False, duets=False):
+def render(sim, output, reel=False, duets=False, flybys=False):
     output = Path(output)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        mode = "FIELD04_DUETS" if duets else "FIELD04_REEL" if reel else "FIELD04_OFFICE"
+        if flybys:
+            mode = "FIELD04_FLYBYS"
+        else:
+            mode = "FIELD04_DUETS" if duets else "FIELD04_REEL" if reel else "FIELD04_OFFICE"
         subprocess.run([str(Path(sim).resolve())], env={**os.environ, mode: "1"}, cwd=tmp, check=True)
-        if duets:
+        if duets or flybys:
             output.mkdir(parents=True, exist_ok=True)
-            for name, path in zip(DUETS, sorted(folder.glob("duet-*.rgb565")), strict=True):
+            names, pattern = (FLYBYS, "flyby-*.rgb565") if flybys else (DUETS, "duet-*.rgb565")
+            for name, path in zip(names, sorted(folder.glob(pattern)), strict=True):
                 encode([path], output / (name + ".gif"))
             return
         if not reel:
@@ -74,8 +79,9 @@ def render(sim, output, reel=False, duets=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sim")
-    parser.add_argument("output", help="GIF path, or an output directory for --reel or --duets")
+    parser.add_argument("output", help="GIF path, or an output directory for a set of scenes")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--reel", action="store_true")
     mode.add_argument("--duets", action="store_true")
+    mode.add_argument("--flybys", action="store_true")
     render(**vars(parser.parse_args()))

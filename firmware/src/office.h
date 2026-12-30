@@ -20,6 +20,7 @@ void office_tick(void);
 uint32_t office_frame(void);
 int office_throw_step(void);
 void office_play(bool plane_only);
+void office_invite(void);
 void office_story(void);
 void office_guests(void);
 const char *office_action(void);

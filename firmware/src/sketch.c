@@ -57,6 +57,11 @@ void emote(int who, int what, int t) {
     player_t a = show.body[who];
     int d = a.x > 350 ? -1 : a.x < 50 ? 1 : a.av->direction;
     int x = a.x + d * 28, y = LV_MAX(58, a.y - 49 - LV_MIN(4, t));
+    if (who == PILOT) {
+        if (what == LOVE) d = -d; // Leave room for the bee to land.
+        x = a.x + d * 43;
+        y = LV_MAX(14, a.y - 5 - LV_MIN(4, t));
+    }
     // A tiny outlined speech puff with a pointed tail.
     bool model = what == PORTRAIT && show.body[show.gag.to].av->role;
     int w = model ? 17 : what == DOTS ? 15 : 12;
@@ -316,8 +321,8 @@ void bubbles(int x, int y, int t) {
 
 void act(int who, int pose, int dir, int t, int dx, int dy) {
     player_t *a = &show.body[who];
-    a->x = actor_home(who) + dx;
-    a->y = 129 + dy;
+    a->x = actor_home(who) + (who == PILOT ? dx * 2 / 3 : dx);
+    a->y = who == PILOT ? show.pad_y + dy * 2 / 3 : 129 + dy;
     a->av->pose = pose;
     a->av->direction = dir;
     a->av->beat = LV_MAX(0, t);
@@ -355,6 +360,7 @@ void atmosphere(void) {
 bool sketch_smooth(prank_t p, int t) {
     // Keep the character beats at nine fps. Only moving projectiles and
     // fast grabs get an extra in-between drawing on the 55ms timer.
+    if (p.rider) return t < ARRIVE || t >= ARRIVE + cues[p.kind].duration || guest_smooth(p.kind, t - ARRIVE);
     switch (p.kind) {
     case PLANE:
         return t >= 10 && t < prank_impact(p) + 7;
@@ -485,7 +491,8 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
         group_sketch();
         break;
     default:
-        if (is_signature(p.kind)) guest_sketch();
+        if (p.rider) flyby_sketch();
+        else if (is_signature(p.kind)) guest_sketch();
         else desk_sketch();
         break;
     }

@@ -18,10 +18,12 @@ typedef struct {
     bool mini; // the clock's preview stage, drawn above the real desks
     int pilot_x, pilot_y; // The masked saucer and its foreground hearts share a position.
     uint32_t frame;
-    player_t body[AI_COUNT];
+    int pad_x, pad_y; // moving home of a drop-in guest, separate from the desks
+    player_t body[AI_COUNT + 1];
 } sketch_t;
 extern sketch_t show;
 static inline int actor_home(int who) {
+    if (who == PILOT) return show.pad_x;
     return show.mini ? (show.body[who].av->role ? 94 : 306) : DESK_X(who);
 }
 
@@ -52,4 +54,6 @@ void plane_sketch(void);
 
 void story_sketch(void);
 void guest_sketch(void);
+void flyby_sketch(void);
+void draw_pilot(void);
 bool guest_smooth(gag_t kind, int beat);

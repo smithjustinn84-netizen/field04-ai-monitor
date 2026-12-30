@@ -54,13 +54,14 @@ static void signal_start(int who, int t) {
         emote(who, DOTS, t);
         break;
     case STATIC_CLING:
-        for (int i = -1; i < 2; i += 2) star(x + i * (17 + wave(t)), y - 32 - t, 2 + t % 3, i < 0 ? CYAN : PINK);
+        for (int i = -1; i < 2; i += 2)
+            star(x + i * (17 + wave(t)), y - (who == PILOT ? 21 : 32) - t, 2 + t % 3, i < 0 ? CYAN : PINK);
         break;
     case FROG_PRINCE:
         sparkle(x, y + 15, t);
         break;
     case MAESTRO:
-        music_note(x + d * 32, y - 36 - t * 2, GOLD);
+        music_note(x + d * 32, y - (who == PILOT ? 9 : 36) - t * 2, GOLD);
         break;
     case POPCORN:
         for (int j = 0; j < 2; j++) {
@@ -142,7 +143,8 @@ static void inkognito(duet_t q) {
     if (t >= 10 && t < 21) {
         for (int i = 2; i >= 0; i--) {
             int k = s - 20 - 2 * i;
-            int x = lerp(q.x + 45 * d, q.u, k, 22), y = lerp(121, 138, k, 22) - arc(53, k, 22);
+            int x = lerp(q.x + 45 * d, q.u, k, 22);
+            int y = a == PILOT ? lerp(p.y - 5, 138, k, 22) + arc(9, k, 22) : lerp(121, 138, k, 22) - arc(53, k, 22);
             disc(x, y, 7 - i * 2, 0xffecda);
             disc(x, y, 6 - i * 2, INK);
             if (!i) paint(x - 3, y - 3, 3, 2, 0x9cecff);
@@ -165,13 +167,20 @@ static void inkognito(duet_t q) {
     }
     if (t >= 37 && t < 47) {
         int k = s - 74;
-        int x = lerp(q.u - 6 * d, q.x, k, 20), y = 138 - arc(57, k, 20) - lerp(0, 6, k, 20);
-        if (regular(b, JELLY)) bubble(x, y, 24);
-        moustache(x, y, 5 + wave(k) / 3);
+        int x = lerp(q.u - 6 * d, q.x, k, 20);
+        int y = 138 - arc(57, k, 20) - lerp(0, 6, k, 20);
+        if (a == PILOT) {
+            // Climb beside the saucer before curling over its rim.
+            x = lerp(q.u - 6 * d, q.x + 41 * d, k, 15) - lerp(0, 41 * d, k - 15, 5);
+            y = lerp(138, p.y + 5, k, 15);
+        }
+        if (regular(b, JELLY)) bubble(x, y, a == PILOT ? lerp(24, 0, k - 9, 5) : 24);
+        moustache(x, y, 5 + wave(k) / 3 - (a == PILOT && k > 13));
     }
     if (t >= 47 && t < 60) {
         int fall = lerp(0, 21, t - 55, 5);
-        moustache(p.x, p.y + 7 + fall, 6 - lerp(0, 5, t - 56, 4));
+        int size = a == PILOT ? 4 : 6;
+        moustache(p.x, p.y + 7 + fall, lerp(size, 1, t - 56, 4));
         burst(p.x, p.y + 10, t - 47, CYAN);
         if (t >= 50) emote(a, DOTS, t - 50);
     }
@@ -183,7 +192,8 @@ static void bolt(int x, int y, int u, int v, int t) {
         int px = x, py = y;
         for (int i = 1; i <= 9; i++) {
             int xx = lerp(x, u, i, 9),
-                yy = lerp(y, v, i, 9) - arc(32, i, 9) + (i == 9 ? 0 : (i % 2 ? 1 : -1) * (7 + wave(i + 2 * t)));
+                yy = lerp(y, v, i, 9) - arc(show.gag.rider ? -24 : 32, i, 9) +
+                     (i == 9 ? 0 : (i % 2 ? 1 : -1) * (7 + wave(i + 2 * t)));
             stroke(px, py, xx, yy, pass ? 2 : 6, pass ? CREAM : 0x9744d9);
             px = xx;
             py = yy;
@@ -211,6 +221,7 @@ static void static_cling(duet_t q) {
     signal_start(a, t);
     if (t >= 4 && t < 22) {
         int x = p.x + d * lerp(0, 35, t - 4, 8), y = p.y + 24 - lerp(0, 33, t - 4, 8);
+        if (a == PILOT) y = p.y + 10 - lerp(0, 19, t - 4, 8);
         hand(a, p.x + d * 15, p.y + 17, x, y + 5, 3);
         int r = lerp(6, 12, t - 4, 8) - lerp(0, 8, t - 18, 4);
         for (int i = 0; i < 3; i++)
@@ -301,14 +312,16 @@ static void frog_prince(duet_t q) {
         shadow(ex, 167, 10);
         biscuit(ex, ey, 7);
     }
-    int x = p.x + d * 16, y = p.y + 13;
+    int perch = a == PILOT ? 30 : 16;
+    int x = p.x + d * perch, y = p.y + (a == PILOT ? 3 : 13);
     if (t >= 6 && t < 63) {
         if (t < 11) {
             y -= arc(11, t - 6, 6);
             sparkle(x, y - 9, t - 6);
         } else if (t < 23) {
-            x = lerp(q.x + d * 16, q.u, s - 22, 24);
-            y = lerp(139, 87, s - 22, 24) - arc(43, s - 22, 24);
+            x = lerp(q.x + d * perch, q.u, s - 22, 24);
+            y = a == PILOT ? lerp(p.y, 87, s - 22, 24) + arc(16, s - 22, 24)
+                           : lerp(139, 87, s - 22, 24) - arc(43, s - 22, 24);
         } else if (t < 47) {
             x = v.x;
             y = v.y - 42 + 3 * show.body[b].squash;
@@ -325,8 +338,8 @@ static void frog_prince(duet_t q) {
                 for (int i = -1; i <= 1; i++) paint(x + i * (k - 14), y + 8 + 2 * (k - 17), 3, 3, GOLD);
             }
         } else {
-            x = lerp(q.u, p.x + 16 * d, s - 94, 24);
-            y = lerp(87, p.y + 13, s - 94, 24) - arc(44, s - 94, 24) + lerp(0, 10, t - 59, 4);
+            x = lerp(q.u, p.x + perch * d, s - 94, 24);
+            y = lerp(87, y, s - 94, 24) - arc(a == PILOT ? -16 : 44, s - 94, 24) + lerp(0, 10, t - 59, 4);
         }
         bool hopping = (t >= 11 && t < 23) || (t >= 47 && t < 59);
         mascot(PRINCE, x, y, 1, t < 8 || t >= 60 ? 1 : 2, hopping);
@@ -335,7 +348,7 @@ static void frog_prince(duet_t q) {
     if (k >= 3 && k < 9) emote(b, QUESTION, k - 3);
     if (k >= 15 && k < 23) emote(b, BANG, k - 15);
     if (t >= 51 && t < 65) emote(b, regular(b, BOT) ? DOTS : ANGER, t - 51);
-    if (t >= 60 && t < 66) sparkle(p.x + d * 16, p.y + 7, t);
+    if (t >= 60 && t < 66) sparkle(p.x + d * perch, p.y + 7, t);
 }
 
 static void music_note(int x, int y, unsigned color) {
@@ -403,8 +416,10 @@ static void maestro(duet_t q) {
     for (int i = 0; i < 4; i++) {
         int m = s - 20 - 10 * i;
         if (m < 0 || m >= 24) continue;
-        music_note(lerp(q.x + 38 * d, q.u, m, 20), lerp(107, 96, m, 20) - arc(31, m, 20) - lerp(0, 22, m - 19, 5),
-                   (unsigned[]){GOLD, CYAN, PINK, MINT}[i]);
+        // Dive below the clock before the notes drift into the next bay.
+        int h = a == PILOT ? lerp(p.y - 13, 65, m, 3) + lerp(0, 31, m - 3, 17)
+                           : lerp(107, 96, m, 20) - arc(31, m, 20);
+        music_note(lerp(q.x + 38 * d, q.u, m, 20), h - lerp(0, 22, m - 19, 5), (unsigned[]){GOLD, CYAN, PINK, MINT}[i]);
     }
     if (dance) {
         sparkle(v.x, v.y - 39, k);
@@ -477,8 +492,13 @@ static void popcorn(duet_t q) {
         for (int i = 5; i >= 0; i--) {
             int z = m - i;
             if (z < -2) continue;
-            int x = lerp(p.x + d * 12, tub, z, 23),
-                y = lerp(p.y + 8, 144, z, 23) - arc(42, z, 23) + wave(z + 3 * i + 8) / 2;
+            int x = lerp(p.x + d * 12, tub, z, 23), y = lerp(p.y + 8, 144, z, 23) - arc(42, z, 23);
+            if (a == PILOT) {
+                int edge = q.x + 51 * d;
+                x = z < 5 ? lerp(p.x + d * 12, edge, z, 5) : lerp(edge, tub, z - 5, 18);
+                y = lerp(p.y, 144, z, 23) - arc(12, z, 23);
+            }
+            y += wave(z + 3 * i + 8) / 2;
             int r = 8 - i;
             disc(x, y, r + 1, 0xaa2039);
             disc(x, y, r, 0xff6632);
@@ -553,8 +573,10 @@ static void zero_g(duet_t q) {
     signal_start(a, t);
     if (t >= 8 && t < 56) {
         int m = lerp(0, 24, s - 16, 24) - lerp(0, 24, s - 90, 22);
-        int x = lerp(q.x, q.u, m, 24),
-            y = lerp(92, 61, m, 24) - arc(10, m, 24) - lerp(0, 6, k, 7) + lerp(0, 6, k - 23, 5);
+        int x = lerp(q.x + (a == PILOT ? 55 * d : 0), q.u, m, 24);
+        int y = a == PILOT ? lerp(51, 61, m, 24) + arc(13, m, 24)
+                           : lerp(92, 61, m, 24) - arc(10, m, 24);
+        y += lerp(0, 6, k - 23, 5) - lerp(0, 6, k, 7);
         if (k >= 0 && k < 25) {
             for (int i = -1; i <= 1; i += 2) {
                 for (int j = 0; j < 18; j++) {
@@ -628,7 +650,8 @@ static void flower_power(duet_t q) {
     int x = v.x, y = v.y - 55;
     if (t >= 7 && t < 19) {
         int m = s - 14;
-        int u = lerp(q.x + 12 * d, q.u, m, 24), h = lerp(144, 100, m, 24) - arc(46, m, 24);
+        int u = lerp(q.x + 12 * d, q.u, m, 24);
+        int h = a == PILOT ? lerp(p.y + 6, 100, m, 24) : lerp(144, 100, m, 24) - arc(46, m, 24);
         disc(u, h, 6, INK);
         disc(u, h, 4, 0x66bf57);
         paint(u - 2, h - 2, 3, 2, 0xf4ff9e);
@@ -656,9 +679,10 @@ static void flower_power(duet_t q) {
     }
     if (t >= 30 && t < 70) {
         int m = lerp(0, 28, s - 92, 28);
-        int bx = lerp(q.u + 42 * d, p.x - 35 * d, m, 28);
+        int bx = lerp(q.u + 42 * d, p.x + (a == PILOT ? 41 : -35) * d, m, 28);
         int by = lerp(122, 78, t - 30, 10) + wave(t) + arc(20, m, 28);
-        mascot(HONEYBEE, bx, by, m >= 28 ? d : -d, 2, t % 2);
+        if (a == PILOT) by -= lerp(0, 38, m, 28);
+        mascot(HONEYBEE, bx, by, m >= 28 && a != PILOT ? d : -d, 2, t % 2);
         if (t >= 59) emote(a, LOVE, t - 59);
         if (t >= 36 && t < 44) emote(b, BANG, t - 36);
     }
@@ -669,26 +693,29 @@ static void flower_power(duet_t q) {
 static void mask(int x, int y, avatar_t source, int height) {
     source.frame = 3;
     const avatar_tile_t *tile = avatar_tile(&source);
-    paint(x - 3, y + 12, 7, LV_MIN(19, 165 - y - 12), INK);
-    paint(x - 1, y + 12, 3, LV_MIN(17, 164 - y - 12), 0xffb15e);
-    int top = y - 38;
-    paint(x - 43, top - 2, 86, 3 * height + 5, INK);
-    paint(x - 41, top, 82, 3 * height + 1, 0xc6a2ff);
-    paint(x - 38, top + 2, 76, 3 * height - 2, 0x211f40);
+    int scale = show.gag.rider ? 2 : 3, w = 14 * scale - 1, h = scale * height;
+    if (!show.gag.rider) {
+        paint(x - 3, y + 12, 7, LV_MIN(19, 165 - y - 12), INK);
+        paint(x - 1, y + 12, 3, LV_MIN(17, 164 - y - 12), 0xffb15e);
+    }
+    int top = y - 13 * scale + 1;
+    paint(x - w - 2, top - 2, 2 * w + 4, h + 5, INK);
+    paint(x - w, top, 2 * w, h + 1, 0xc6a2ff);
+    paint(x - w + 3, top + 2, 2 * w - 6, h - 2, 0x211f40);
     for (int j = 0; j < height; j++)
         for (int i = 0; i < AV_W; i++) {
             unsigned c = tile->data[j][i];
             if (c == UINT32_MAX) continue;
-            int u = x + 3 * (i - 14), v = y + 3 * (j - 13);
-            if (i > 0 && i < AV_W - 1) paint(u, v + 2, 3, 3, c);
+            int u = x + scale * (i - 14), v = y + scale * (j - 13);
+            if (i > 0 && i < AV_W - 1) paint(u, v + 2, scale, scale, c);
         }
     for (int i = -1; i <= 1; i += 2)
         for (int k = -1; k <= 1; k += 2) {
-            int u = x + i * 41, v = top + (k == 1 ? height * 3 : 0);
+            int u = x + i * w, v = top + (k == 1 ? h : 0);
             stroke(u, v, u - i * 9, v, 3, 0xe8b2ff);
             stroke(u, v, u, v - k * 9, 3, 0xe8b2ff);
         }
-    if (height < 20) paint(x - 40, top + 3 * height, 80, 2, MINT);
+    if (height < 20) paint(x - w + 1, top + h, 2 * w - 2, 2, MINT);
 }
 static int mimic_pose(int k) {
     return k < 7 ? POSE_PEEK : k < 15 ? POSE_PANIC : k < 22 ? POSE_GLARE : k < 31 ? POSE_DANCE : POSE_SQUINT;
@@ -712,7 +739,8 @@ static void copycat(duet_t q) {
     player_t p = show.body[a], v = show.body[b];
     signal_start(a, t);
     if (t >= 9 && t < 20) {
-        int x = lerp(q.x + d * 15, q.u, t - 9, 5), y = lerp(97, 150, t - 14, 6);
+        int x = lerp(q.x + d * (a == PILOT ? 35 : 15), q.u, t - 9, 5), y = lerp(97, 150, t - 14, 6);
+        if (a == PILOT) y = lerp(p.y, 97, t - 9, 5) + lerp(0, 53, t - 14, 6);
         for (int i = -1; i <= 1; i += 2) {
             stroke(p.x + d * 16, p.y - 3, x + i * 33, y, 2, 0xb979ff);
             star(x + i * 33, y, 3, MINT);
@@ -726,7 +754,7 @@ static void copycat(duet_t q) {
         copy.direction = d;
         copy.beat = LV_MAX(0, k - 3);
         int drop = lerp(0, 19, k - 36, 5);
-        hand(a, p.x + 20 * d, p.y + 14, p.x, p.y + 28, 0);
+        if (a != PILOT) hand(a, p.x + 20 * d, p.y + 14, p.x, p.y + 28, 0);
         mask(p.x, p.y + drop, copy, lerp(2, 20, k, 4) - lerp(0, 18, k - 36, 5));
         if (k >= 12 && k < 19) emote(b, QUESTION, k - 12);
         if (k >= 29 && k < 36) emote(b, ANGER, k - 29);

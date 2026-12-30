@@ -33,9 +33,10 @@ static uint32_t ambient;
 static bool paused;
 static lv_obj_t *dashboard_body;
 static mischief_t book, visit;
+static dropins_t flights;
 static prank_t prank;
 static lv_timer_t *glide;
-static gag_t previous_story, manual_story;
+static gag_t previous_story, manual_story, pressed_play;
 static bool story_played, clock_pressed, hold_handled;
 static gallery_t gallery;
 static uint32_t preview_start;
@@ -126,11 +127,14 @@ static void controls(void) {
     bool caught = prank.kind == BOSS && beat >= cues[BOSS].impact;
     bool story = prank.kind >= KEYBOARD_CAT;
     visible(toss, !gallery.page && ready() && !prank.kind);
-    visible(play, !gallery.page && (story || (ready() && !caught)));
+    visible(play, !gallery.page && (story || ((ready() || regulars) && !caught)));
     visible(caption, prank.kind != QUIET);
-    update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : "Prank");
+    update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : ready() ? "Prank" : "Visit");
     bool recall = prank.payback && (!is_signature(prank.kind) || beat < 9);
-    if (prank.kind) update_label(caption, caught ? "Hard at work" : recall ? "Payback!" : cues[prank.kind].caption);
+    bool chased = prank.rider && (prank.outcome & RETURN_MAIL) && beat >= ARRIVE + cues[prank.kind].duration;
+    if (prank.rider && beat < ARRIVE) update_label(caption, "Dropping in!");
+    else if (chased) update_label(caption, "Return mail!");
+    else if (prank.kind) update_label(caption, caught ? "Hard at work" : recall ? "Payback!" : cues[prank.kind].caption);
 }
 static bool in_motion(void) {
     return gallery.cue.kind ? sketch_smooth(gallery.cue, gallery.beat) : sketch_smooth(prank, beat);
@@ -217,20 +221,30 @@ static void rest(void) {
     controls();
 }
 static void begin(prank_t p) {
-    int allowed = p.kind >= KEYBOARD_CAT ? regulars : eligible;
+    int allowed = p.kind >= KEYBOARD_CAT || p.rider ? regulars : eligible;
     if (!active || gallery.page || !can_play(p, allowed, lighting == 2)) return;
-    if (is_signature(p.kind) && (!guests || !fits_pair(p, actors))) return;
+    if (is_signature(p.kind) && ((!guests && !p.rider) || !fits_pair(p, actors))) return;
     if (p.kind >= KEYBOARD_CAT) {
         previous_story = p.kind;
         story_played = true;
     }
     prank = p;
     beat = 0;
+    if (p.rider) record_dropin(&flights, p, beat);
     controls();
     render();
 }
+void office_invite(void) {
+    if (!active || paused || gallery.page || prank.kind || exit_in || !regulars) return;
+    begin(choose_dropin(&book, &flights, regulars, actors));
+}
 void office_play(bool plane_only) {
-    if (!active || gallery.page || prank.kind || !ready()) return;
+    if (!active || paused || gallery.page || prank.kind || exit_in) return;
+    if (!plane_only && regulars && (!ready() || visit_due(&book, &flights))) {
+        office_invite();
+        return;
+    }
+    if (!ready()) return;
     begin(guests ? visiting_prank(&visit, eligible, lighting == 2, plane_only, actors, -1)
                  : choose_prank(&book, eligible, lighting == 2, plane_only));
 }
@@ -252,12 +266,13 @@ void office_story(void) {
     begin(p);
 }
 static void caught(void) {
-    if (!ready() || !prank.kind || (prank.kind == BOSS && beat >= cues[BOSS].impact)) return;
+    if ((!ready() && !prank.rider) || !prank.kind || (prank.kind == BOSS && beat >= cues[BOSS].impact)) return;
     // A visitor interrupts only the bit of play they actually witnessed.
     // Never charge an interrupted prank that hasn't landed yet.
+    bool flyby = prank.rider != REGULAR;
     prank = (prank_t){.kind = BOSS, .cast = eligible};
     beat = cues[BOSS].impact;
-    if (!guests) remember_prank(&book, prank);
+    if (!guests && !flyby) remember_prank(&book, prank);
     controls();
     render();
 }
@@ -266,7 +281,17 @@ static void tap_plane(lv_event_t *e) {
     office_play(true);
 }
 static void tap_play(lv_event_t *e) {
-    (void)e;
+    lv_event_code_t event = lv_event_get_code(e);
+    if (event == LV_EVENT_PRESSED) {
+        pressed_play = prank.kind;
+        return;
+    }
+    // A timer or a live update can change the action under a held finger.
+    if (pressed_play != prank.kind) return;
+    if (event == LV_EVENT_LONG_PRESSED && !prank.kind && regulars) {
+        office_invite();
+        return;
+    }
     if (prank.kind >= KEYBOARD_CAT) {
         rest();
         render();
@@ -373,6 +398,8 @@ void office_tick(void) {
             cast_page(gallery.page);
     } else if (prank.kind) {
         beat++;
+        record_dropin(&flights, prank, beat);
+        if (prank.rider && (beat == ARRIVE || beat == ARRIVE + cues[prank.kind].duration)) controls();
         if (prank.payback && is_signature(prank.kind) && beat == 9) controls();
         if (beat == prank_impact(prank)) {
             remember_prank(guests ? &visit : &book, prank);
@@ -391,7 +418,7 @@ void office_tick(void) {
         uint32_t elapsed = lv_tick_elaps(last);
         uint32_t when = 18000 + delay_ms % 13000;
         if (elapsed >= delay_ms) {
-            if (ready()) { office_play(false); return; }
+            if (ready() || regulars) { office_play(false); return; }
             rest();
         } else if (!story_played && elapsed >= when && elapsed < when + 4000) {
             // One brief interlude between antics. Don't start a stale one
@@ -423,6 +450,7 @@ const char *office_action(void) {
 void office_seed(uint32_t seed) {
     book = (mischief_t){.random = seed};
     visit = (mischief_t){.random = seed};
+    flights = (dropins_t){0};
 }
 void office_sky_time(uint32_t tick) {
     ambient = tick;
@@ -535,7 +563,7 @@ void office_sync(const state_t *s, bool alert) {
         tint(status[i], color);
     }
     paused = blocked;
-    bool was_ready = ready();
+    bool was_ready = ready(), had_regular = regulars != 0;
     eligible = blocked ? 0 : seats;
     regulars = eligible & ~models;
     if (handoff) {
@@ -548,9 +576,9 @@ void office_sync(const state_t *s, bool alert) {
         lighting = light;
         changed = repaint = true;
     }
-    int allowed = prank.kind >= KEYBOARD_CAT ? regulars : eligible;
+    int allowed = prank.kind >= KEYBOARD_CAT || prank.rider ? regulars : eligible;
     if (handoff || (gallery.page && blocked) || (prank.kind && !can_play(prank, allowed, lighting == 2)) ||
-        (!prank.kind && !gallery.page && !was_ready && ready())) {
+        (!prank.kind && !gallery.page && !was_ready && (ready() || (!had_regular && regulars)))) {
         rest();
         changed = true;
     }
@@ -573,7 +601,13 @@ static lv_obj_t *action(int x, const char *name, unsigned color, lv_event_cb_t t
     lv_obj_set_pos(obj, x, 441);
     lv_obj_set_size(obj, 160, 39);
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(obj, tap, LV_EVENT_CLICKED, NULL);
+    // Short-click and long-press are exclusive. Releasing a summoned
+    // visitor must not also trigger the Boss button in the same spot.
+    if (tap == tap_play) {
+        lv_obj_add_event_cb(obj, tap, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(obj, tap, LV_EVENT_SHORT_CLICKED, NULL);
+        lv_obj_add_event_cb(obj, tap, LV_EVENT_LONG_PRESSED, NULL);
+    } else lv_obj_add_event_cb(obj, tap, LV_EVENT_CLICKED, NULL);
     lv_obj_set_style_bg_color(obj, lv_color_hex(0x392b43), 0);
     lv_obj_set_style_bg_opa(obj, 255, 0);
     lv_obj_set_style_bg_color(obj, lv_color_hex(0x574866), LV_STATE_PRESSED);

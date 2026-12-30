@@ -237,6 +237,7 @@ void cast(void) {
     for (int i = 0; i < AI_COUNT; i++)
         if (!(show.absent & SEAT(i))) stamp_actor(i);
     marks = touched;
+    if (show.gag.rider) draw_pilot();
 }
 
 void stage_present(void) {
