@@ -195,6 +195,7 @@ main() {
   # cat, not cp, so the copies don't carry the "came from another computer" mark
   cat "$SRC/field04_bridge.py" >"$STAGE/app/field04_bridge.py"
   cat "$SRC/config.json" >"$STAGE/app/config.json"
+  [ -f "$SRC/field04-board.bin" ] && cat "$SRC/field04-board.bin" >"$STAGE/app/field04-board.bin"
   cat "$SRC/field04" >"$STAGE/field04"; chmod 755 "$STAGE/field04"
   cat "$HERE/Uninstall FIELD-04.command" >"$STAGE/uninstall"; chmod 755 "$STAGE/uninstall"
 
@@ -217,16 +218,20 @@ main() {
   trap '' INT TERM HUP
   [ -f "$PLIST" ] && cat "$PLIST" >"$STAGE/old.plist"
   [ -f "$DEST/field04_bridge.py" ] && cat "$DEST/field04_bridge.py" >"$STAGE/old_bridge.py"
+  [ -f "$DEST/field04-board.bin" ] && mv "$DEST/field04-board.bin" "$STAGE/old_board.bin"
   KEPT=""; [ -f "$DEST/config.json" ] && KEPT=1
   LOG_START=$(cat "$LOG" 2>/dev/null | wc -c); LOG_START=$((LOG_START))
   RESULT=silent
   if stop_job && mv "$STAGE/app/field04_bridge.py" "$DEST/field04_bridge.py" &&
+     { [ ! -f "$STAGE/app/field04-board.bin" ] || mv "$STAGE/app/field04-board.bin" "$DEST/field04-board.bin"; } &&
      { [ -n "$KEPT" ] || mv "$STAGE/app/config.json" "$DEST/config.json"; } &&
      mv "$STAGE/job.plist" "$PLIST" && chmod 644 "$PLIST" && start_job && wait_until_running; then
     ACTIVE=1
   else
     WHY=$(new_log | tail -5; cat "$STAGE/start.txt" 2>/dev/null)
     stop_job
+    rm -f "$DEST/field04-board.bin"
+    [ -f "$STAGE/old_board.bin" ] && mv "$STAGE/old_board.bin" "$DEST/field04-board.bin"
     if [ -f "$STAGE/old.plist" ] && [ -f "$STAGE/old_bridge.py" ]; then
       cat "$STAGE/old_bridge.py" >"$DEST/field04_bridge.py"; cat "$STAGE/old.plist" >"$PLIST"; start_job
       fail "the new version didn't start, so the previous one was put back." "$WHY"
@@ -247,6 +252,7 @@ main() {
   say ""; say "FIELD-04 is installed and starts by itself when you log in."
   if [ "$RESULT" = connected ]; then say "  Board: connected"
   else say "  Board: not plugged in yet. Connect it by USB and it starts by itself"; fi
+  [ -f "$DEST/field04-board.bin" ] && say "  Boards with firmware 1.3 or newer are now updated too. The screen goes dark for about a minute while that happens"
   say "$TOOLS"
   [ -n "$KEPT" ] && say "  Your existing config.json was kept"
   if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK" 2>/dev/null)" = "$DEST/field04" ]; then

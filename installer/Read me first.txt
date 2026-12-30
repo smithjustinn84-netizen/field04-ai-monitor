@@ -41,6 +41,8 @@ showed at the end and open a new window.
 
 UPDATE
 Run a newer installer the same way. Your config.json is kept.
+The board is updated too: its screen goes dark for about a minute, then it
+starts by itself. Boards with firmware older than 1.3 need "field04 flash" once.
 
 REMOVE
 Run "field04 uninstall", or open "Uninstall FIELD-04.command" in this folder:

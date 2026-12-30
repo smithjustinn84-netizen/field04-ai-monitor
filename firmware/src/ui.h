@@ -32,6 +32,7 @@ void ui_update(const state_t *s);
 void ui_link(bool live);              // false greys the data out
 void ui_toast(const char *msg, bool ok);
 void ui_show(int page);
+void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c
 typedef struct { lv_obj_t *canvas; uint16_t *buf; int who, mood, scale; uint32_t bg; bool low; uint32_t frame; } avatar_t;
 #define AV_W 28

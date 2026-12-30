@@ -20,7 +20,7 @@ jobs:
 
       - name: Check scripts and flasher manifest
         run: |
-          for f in installer/field04 installer/*.sh installer/*.command firmware/flash.sh install.sh; do
+          for f in installer/field04 installer/*.sh installer/*.command firmware/flash.sh tests/run.sh install.sh; do
             bash -n "$f"
           done
           python3 -m json.tool docs/manifest.json >/dev/null
@@ -43,6 +43,11 @@ jobs:
 
       - name: Build ESP32-S3 firmware
         run: pio run -d firmware
+
+      - name: Test board updates
+        run: |
+          pip install --quiet pyserial psutil
+          PYTHON=python3 tests/run.sh
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4

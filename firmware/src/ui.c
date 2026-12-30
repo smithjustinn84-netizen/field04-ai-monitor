@@ -365,6 +365,11 @@ void ui_toast(const char *m, bool ok) {
     lv_obj_remove_flag(toast, LV_OBJ_FLAG_HIDDEN);
     lv_timer_reset(toast_timer); lv_timer_resume(toast_timer);
 }
+void ui_updating(void) {
+    lv_obj_t *o = fill(lv_layer_top(), 0, 0, 800, 480, C_BG, 0);
+    text(o, 20, 184, 760, &font_44, C_TEXT, LV_TEXT_ALIGN_CENTER, "Updating the display");
+    text(o, 20, 250, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "It goes dark for about a minute, then starts by itself. Keep it plugged in.");
+}
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;

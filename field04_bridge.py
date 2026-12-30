@@ -8,6 +8,7 @@
 Run:    uv run --script field04_bridge.py
 Data:   uv run --script field04_bridge.py --print      (show what would be sent; no board needed)
 Test:   uv run --script field04_bridge.py --selftest DIR   (check delivery, save pictures of each page)
+Update: uv run --script field04_bridge.py --update-board firmware.bin   (send the board this firmware, over USB)
 Stop:   Ctrl-C
 
 Where the AI numbers come from (all on this Mac; no login tokens are read):
@@ -17,7 +18,7 @@ Where the AI numbers come from (all on this Mac; no login tokens are read):
           own database. That format is undocumented, so an Antigravity update could make it disappear.
 An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
-import ctypes, fcntl, glob, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
+import base64, ctypes, fcntl, glob, hashlib, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, zlib
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -716,11 +717,60 @@ class Stuck(Exception):
     pass
 
 
+# ---------- board firmware ----------
+# The installer puts the matching board firmware next to this file. A board with older firmware gets it over USB.
+# Nothing is downloaded here, and a copy run from the source folder has no such file, so it leaves the board alone.
+FIRMWARE = os.path.join(HERE, "field04-board.bin")
+TRIES = os.path.join(HERE, ".board-update.json")  # so firmware that doesn't work isn't sent over and over
+
+
+def version_of(name):
+    """(1, 3) for "field04-ai 1.3", or None for anything else."""
+    m = re.fullmatch(r"field04-ai (\d+)\.(\d+)", name or "")
+    return (int(m[1]), int(m[2])) if m else None
+
+
+def load_firmware(path):
+    """(version, contents) of a complete, undamaged board firmware file, or None if there isn't one."""
+    try:
+        with open(path, "rb") as f:
+            b = f.read()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return log("could not read the board firmware:", e)
+    m = re.search(rb"\0(field04-ai \d+\.\d+)\0", b)
+    # 0xE9 starts an ESP32 program, 9 is the ESP32-S3, and the last 32 bytes are the checksum of the rest.
+    if len(b) < 1000 or b[0] != 0xE9 or b[12:14] != b"\x09\0" or not m or hashlib.sha256(b[:-32]).digest() != b[-32:]:
+        return log("the board firmware file is damaged or isn't for this board, so it was not used:", path)
+    return version_of(m[1].decode()), b
+
+
+def tries(version, add=0):
+    """How many times this version has been sent, after adding to it."""
+    key = "%d.%d" % version
+    try:
+        with open(TRIES) as f:
+            n = int(json.load(f).get(key, 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        n = 0
+    if add:
+        n += add
+        with open(TRIES, "w") as f:
+            json.dump({key: n}, f)
+    return n
+
+
+class UpdateFailed(Exception):
+    pass
+
+
 class Link:
     def __init__(self, port, mac, readings):
         self.s, self.mac, self.r = port, mac, readings
         self.buf, self.q, self.acked, self.bad, self.toast, self.dirty = b"", 0, 0, 0, {}, False
         self.quiet_until, self.last_ack = time.time() + 1.5, None
+        self.fw, self.can_update, self.ota, self.checked = None, False, None, False
 
     def _refresh_media(self):
         time.sleep(0.25)
@@ -761,6 +811,9 @@ class Link:
         e = m.get("evt")
         if e == "ack":
             self.acked, self.last_ack = self.acked + 1, time.time()
+            self.fw, self.can_update = version_of(m.get("fw")), bool(m.get("ota"))  # firmware before 1.3 says neither
+        elif e == "ota":
+            self.ota, self.last_ack = m, time.time()
         elif e == "bad":
             self.bad += 1; log("the board could not read a message:", m.get("why"))
         elif e == "boot":
@@ -790,6 +843,53 @@ class Link:
                     threading.Thread(target=self._refresh_media, daemon=True).start()
             except Exception as x:
                 log("command failed:", m, repr(x)); self.toast = {"toast": "That didn't work", "ok": False}
+
+    def ask(self, d, seconds=15):
+        """Send one part of an update and wait for the board's answer."""
+        self.ota = None
+        self.send(d)
+        end = time.time() + seconds
+        while self.ota is None:
+            if time.time() > end:
+                raise UpdateFailed("the board didn't answer")
+            self.last_ack = time.time()  # this has its own, longer time limit
+            self.pump(0.005)
+        if "err" in self.ota:
+            raise UpdateFailed(self.ota["err"])
+        return self.ota
+
+    def update_board(self, fw):
+        """Send new firmware. The board keeps its old one until the new one has started and heard from this Mac."""
+        self.ask({"ota": "begin", "size": len(fw)})
+        for at in range(0, len(fw), 4096):
+            piece = fw[at:at + 4096]
+            if self.ask({"ota": "data", "at": at, "b": base64.b64encode(piece).decode()}).get("at") != at + len(piece):
+                raise UpdateFailed("the board lost its place")
+        self.ask({"ota": "end"})
+
+    def check_board(self, bundled):
+        """Once for each connection: bring the board's firmware up to date, if this Mac has newer."""
+        self.checked = True
+        if not bundled or load_config().get("update_board", True) is False:
+            return
+        new, name = bundled[0], "%d.%d" % bundled[0]
+        if not self.can_update:
+            log("the board's firmware is too old to update itself; run: field04 flash")
+            self.toast = {"toast": "Update this display: field04 flash", "ok": True}
+        elif self.fw is None or self.fw > new:
+            return
+        elif self.fw == new:
+            if tries(new):
+                log("the board is now on firmware", name)
+                os.remove(TRIES)
+                self.toast = {"toast": f"Display updated to {name}", "ok": True}
+        elif tries(new) >= 3:
+            log(f"firmware {name} didn't work on this board, so it was left on {'%d.%d' % self.fw}")
+        else:
+            tries(new, add=1)
+            log("updating the board to firmware", name)
+            self.update_board(bundled[1])
+            log("the board has the new firmware and is restarting")
 
     def step(self, every=1.0):
         if time.time() < self.quiet_until:
@@ -832,11 +932,27 @@ def main():
         readings.update(mac.controls() | now_playing() | top_apps())
         time.sleep(1)
         return print(json.dumps(readings.snapshot(), indent=1, ensure_ascii=False))
+    chosen = None
+    if "--update-board" in sys.argv:
+        chosen = load_firmware(sys.argv[-1]) or sys.exit("That isn't a usable firmware file. It should be PlatformIO's firmware.bin.")
     lock = open(os.path.join(tempfile.gettempdir(), "field04-bridge.lock"), "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit("The FIELD-04 bridge is already running.")
+    if chosen:
+        with open_port(find_port() or sys.exit("Board not found.")) as s:
+            k = Link(s, mac, readings)
+            k.pump(1.5)
+            k.send({}); k.pump(1)
+            if not k.can_update:
+                sys.exit("The board's firmware is too old for this. Flash it once with firmware/flash.sh.")
+            print("Updating the board...", flush=True)
+            try:
+                k.update_board(chosen[1])
+            except UpdateFailed as e:
+                sys.exit(f"The update stopped: {e}. The board keeps its old firmware.")
+        return print("Sent. The board is restarting. It goes back to its old firmware unless the bridge reaches it, so start the bridge now.")
     readings.start()
     if "--selftest" in sys.argv:
         out = sys.argv[-1]
@@ -852,7 +968,7 @@ def main():
                 k.send({"page": i}); k.step(0.6); k.shot(f"{out}/{n}.png")
             k.send({"page": 0}); k.pump(0.5)
         return
-    waiting, stuck = False, 0
+    waiting, stuck, bundled = False, 0, load_firmware(FIRMWARE)
     while True:
         dev = find_port()
         if not dev:
@@ -868,6 +984,11 @@ def main():
                     k.step()
                     if k.acked > 5:
                         stuck = 0
+                        if not k.checked:
+                            k.check_board(bundled)
+        except UpdateFailed as e:
+            log("the board update stopped:", e, "- it keeps its old firmware")
+            time.sleep(5)
         except Stuck:
             stuck += 1
             log("the board stopped answering; reconnecting USB")

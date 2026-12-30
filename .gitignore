@@ -1,6 +1,7 @@
 # The original flash contents can hold saved Wi-Fi settings, and it's the maker's firmware. Never commit it.
 backup/
 *.bin
+.board-update.json
 .venv/
 __pycache__/
 .pio/

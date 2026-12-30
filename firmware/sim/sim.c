@@ -49,5 +49,6 @@ int main(void) {
     }
     lv_timer_t *t; while ((t = lv_timer_get_next(NULL)) && 0) {}
     lv_refr_now(d); FILE *o = fopen("7-avatars.raw", "wb"); fwrite(fb, 1, sizeof fb, o); fclose(o);
+    ui_updating(); lv_refr_now(d); o = fopen("9-updating.raw", "wb"); fwrite(fb, 1, sizeof fb, o); fclose(o);
     return 0;
 }
