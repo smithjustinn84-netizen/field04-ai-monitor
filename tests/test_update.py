@@ -59,7 +59,8 @@ class Updates(unittest.TestCase):
         s = Port(self.d, cut)
         try:
             k = B.Link(s, None, None)
-            k.send({}); k.pump(0.1)
+            k.send({}); end = B.time.time() + 5
+            while not k.acked and B.time.time() < end: k.pump(0.02)   # a newly built program can be slow to start
             k.check_board(bundled)
             return k
         except B.UpdateFailed as e:
