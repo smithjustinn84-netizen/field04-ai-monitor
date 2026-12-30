@@ -125,6 +125,16 @@ An agent with chats from the last two days is shown too, wherever it's installed
 
 Boards with firmware older than 1.2 keep three columns and say "Not installed" instead. To get the new layout, [update the firmware](#1-set-up-the-board).
 
+### Claude desktop Chat and Projects on a Mac
+
+Claude Code writes activity to local files. Desktop chats and project threads can run without updating those files. To include them, run `field04 claude-status` and enable **FIELD-04 Status** under **System Settings → Privacy & Security → Device Control and Data Access**. On older macOS versions this is called **Accessibility**. If the app isn't listed, click **+**, press ⇧⌘G and enter `~/Library/Application Support/FIELD-04/FIELD-04 Status.app`. The bridge picks up the change automatically. Leave Python's permissions unchanged.
+
+If the switch is on but `field04 logs` still says **Claude Desktop unavailable** after a rebuild, macOS may have kept permission for an earlier build. Remove just the **FIELD-04 Status** entry with **−** and use **+** to add the installed copy again. Look for **Claude Desktop status connected** in the log while Claude is open.
+
+The helper checks the English **Running** marker in Claude's sidebar and the Stop button in the reply controls every two seconds. Leave the thread selected or its running row visible in the sidebar. A project hidden in a collapsed section with no visible activity control can go undetected. The helper doesn't cover browser tabs or another computer's screen. **Code idle** or **Code only** means the bridge can't currently see the desktop controls.
+
+Desktop activity appears as a single **Claude Desktop** row. If Claude Code also reports work, its rows and context take precedence to avoid counting the same thread twice. A pending Code question always wins. When the desktop indicator clears, the bridge doesn't infer success or send a completion alert. Disable the helper by setting `"claude_desktop": false` in `config.json`. You can also revoke its Accessibility access in System Settings.
+
 ### The office
 
 ![Claude, Codex and Gemini at their desks at dusk](preview/office.png)
@@ -148,6 +158,7 @@ A banner appears across the top of the screen when an agent finishes a task or n
 | | Finished | Needs your answer |
 | --- | --- | --- |
 | Claude Code | yes | questions and plans to approve |
+| Claude desktop Chat and Projects | no | no |
 | Codex | yes | no, it doesn't record this |
 | Gemini | yes | no, it doesn't record this |
 
@@ -198,6 +209,7 @@ The installer adds the `field04` helper command to `~/.local/bin/field04`:
 field04 status      # bridge state, USB board detection, and recent log lines
 field04 logs -f     # follow ~/Library/Logs/field04-bridge.log live
 field04 restart     # restart the bridge (e.g. after installing agy or claude)
+field04 claude-status  # request access for the optional Mac desktop activity helper
 field04 stop        # pause the bridge
 field04 start       # start the bridge
 field04 print       # print the live JSON payload without touching the board
@@ -222,10 +234,13 @@ bash ~/Library/Application\ Support/FIELD-04/Uninstall\ FIELD-04.command
 
 The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB or, if you turn it on, encrypted over Bluetooth. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
 
+Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app needs it. That app checks Claude's control labels locally. Sidebar labels can contain conversation titles, but the helper only tests for a status suffix. It doesn't request message bodies, input values, window titles or URLs. Only a single activity flag goes through a private channel to the bridge. The helper stops when the bridge disconnects.
+
 ## Work on it
 
 - `field04_pc.py`: the Linux and Windows versions of the controls. `installer/build-pc.sh OUT` packages both systems' installers.
 - `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
+- `macos/build-status.sh` builds the optional Mac helper beside the bridge using Apple command line tools. Run `open -ng "./FIELD-04 Status.app" --args --request` once to request permission for a source checkout. The Mac installer build includes this helper automatically.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
 - `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for every scene and a reproducible revenge sequence. The simulator also checks randomized scheduling, grudge expiry, touch controls, interruption and frame cleanup.

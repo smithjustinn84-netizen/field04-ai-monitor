@@ -28,6 +28,14 @@ Context and recent chats show up by themselves. For usage limits, this Mac needs
   Codex    nothing extra; the numbers update when you use Codex
 If you install claude or agy later, sign in and run: field04 restart
 
+CLAUDE DESKTOP CHAT AND PROJECTS
+For desktop activity, run field04 claude-status and enable FIELD-04 Status in
+System Settings > Privacy & Security > Device Control and Data Access
+(Accessibility on older macOS versions). The optional helper checks
+Claude's English Running marker and reply controls. It only sends an activity
+flag to the bridge. Keep the thread or its sidebar row visible in Claude.
+Without access, the screen can still show activity from Claude Code logs.
+
 HELPER COMMAND
 The installer adds "field04" to ~/.local/bin/field04. If Terminal says "command
 not found", use ~/.local/bin/field04 instead, or paste the line the installer
@@ -36,6 +44,7 @@ showed at the end and open a new window.
   field04 logs -f     follow ~/Library/Logs/field04-bridge.log live
   field04 restart     restart the bridge
   field04 print       print the live JSON payload
+  field04 claude-status   request access for the optional Mac status helper
   field04 bluetooth on   use the board without the USB cable (or: off)
   field04 flash       pause bridge, flash latest release firmware, and restart
   field04 uninstall   remove FIELD-04 from this Mac

@@ -21,6 +21,7 @@ Usage: field04 <command>
   restart             Restart the background bridge (picks up newly installed CLIs)
   logs [-f]           Show the bridge log (-f to follow live)
   print               Print the current JSON payload without touching the board
+  claude-status       Request Mac Accessibility access for FIELD-04 Status
   bluetooth on|off    Use the board without the USB cable (needs it plugged in once)
   flash [--bin FILE]  Stop the bridge, flash firmware to the board, and restart
   uninstall           Run the FIELD-04 uninstaller
@@ -205,6 +206,12 @@ case "${1:-status}" in
   restart)   stop_bridge; sleep 0.3; start_bridge; echo "Bridge restarted." ;;
   logs)      shift; cmd_logs "${1:-}" ;;
   print)     cmd_print ;;
+  claude-status)
+    echo "Enable FIELD-04 Status under System Settings > Privacy & Security > Device Control and Data Access (formerly Accessibility)."
+    echo "The helper checks Claude's sidebar and reply controls. Its only output is an activity flag."
+    echo "If missing, use + to add $DEST/FIELD-04 Status.app"
+    echo "After a rebuild, if access is still blocked with the switch on, remove that entry and add the installed copy again."
+    /usr/bin/open -ng "$DEST/FIELD-04 Status.app" --args --request ;;
   bluetooth) shift; cmd_bluetooth "$@" ;;
   flash)     shift; cmd_flash "$@" ;;
   uninstall) exec /bin/bash "$DEST/Uninstall FIELD-04.command" ;;

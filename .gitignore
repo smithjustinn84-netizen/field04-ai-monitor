@@ -10,3 +10,5 @@ __pycache__/
 # Built by installer/build.sh and published as a release download
 installer/*.zip
 installer/*.tar.gz
+# Local build of the optional macOS Claude activity reader
+/FIELD-04 Status.app/

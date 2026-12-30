@@ -11,6 +11,7 @@ for f in "Install FIELD-04.command" "Uninstall FIELD-04.command" "Read me first.
 cat "$here/requirements.txt" >"$work/$name/files/requirements.txt"
 cat "$here/field04" >"$work/$name/files/field04"
 cat "$here/../field04_bridge.py" >"$work/$name/files/field04_bridge.py"
+"$here/../macos/build-status.sh" "$work/$name/files"
 cat "$here/../config.json" >"$work/$name/files/config.json"
 if [ $# -ge 1 ]; then   # the program itself starts 64 KB in, after the parts that only a full flash writes
   tail -c +65537 "$1" >"$work/$name/files/field04-board.bin"

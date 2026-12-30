@@ -37,6 +37,9 @@ main() {
     rm -f "$HOME/.local/bin/field04"
   fi
   if [ -f "$dest/.field04-install" ]; then   # only the items the installer makes
+    if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$dest/FIELD-04 Status.app/Contents/Info.plist" 2>/dev/null)" = local.field04.claude-status ]; then
+      rm -rf "$dest/FIELD-04 Status.app"
+    fi
     for d in "$dest"/runtime-* "$dest"/.stage.*; do [ -d "$d" ] && rm -rf "$d"; done
     rm -f "$dest/field04_bridge.py" "$dest/config.json" "$dest/field04-board.bin" "$dest/.board-update.json" "$dest/.bluetooth-key" "$dest/field04" "$dest/Uninstall FIELD-04.command" "$dest/.DS_Store"
     if [ -n "$(ls -A "$dest" | grep -vxF .field04-install)" ]; then

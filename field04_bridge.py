@@ -16,6 +16,7 @@ The board is on USB, or on Bluetooth once that's turned on (see "Bluetooth" belo
 
 Where the AI numbers come from (all on this Mac; no login tokens are read):
   Claude  limits: `claude -p "/usage"` (uses no tokens). Context: the last turn in ~/.claude/projects.
+          On a Mac, FIELD-04 Status can also report activity in Claude desktop Chat and Projects.
   Codex   limits and context: the last turn in ~/.codex/sessions, so they update when Codex is used.
   Gemini  limits: `agy usage --json`. Activity: Antigravity's conversation list. Context: each chat's
           own database. That format is undocumented, so an Antigravity update could make it disappear.
@@ -349,6 +350,100 @@ def session_order(chat):
 
 
 QUESTIONS = {"AskUserQuestion", "ExitPlanMode"}  # the tools Claude uses to wait for a person
+
+
+class ClaudeDesktop:
+    """One local signal for the whole desktop app. No chat identifiers or inferred completions."""
+    app = os.path.join(HERE, "FIELD-04 Status.app")
+
+    def __init__(self):
+        self.sample = (None, 0, 0)  # observation, received at, last observed work
+        self.denied = None
+
+    def record(self, state, now):
+        previous, seen, active = self.sample
+        if state not in (b"W", b"Q", b"C", b"D"):
+            # A window can disappear for one poll when changing Spaces or switching chats.
+            if previous == b"W" and 0 <= now - seen < 5:
+                return
+            state = b"?"
+        if state == b"W":
+            active = now
+        elif state in (b"C", b"D"):
+            active = 0
+        self.sample = (state, now, active)
+
+    def merge(self, chats, now):
+        """Overlay a recent observation on a copy of the Code rows. Return whether coverage is limited."""
+        state, seen, active = self.sample
+        if state in (None, b"C"):
+            return False
+        if state in (b"D", b"?") or not 0 <= now - seen < 6:
+            return True
+        # A Code thread can appear in both places. Prefer its real context and never count it twice.
+        if any(s["m"] == WORKING for s in chats):
+            return False
+        busy = state == b"W"
+        if not busy and (not active or not 0 <= now - active < 6 * 3600 or any(s["at"] >= active for s in chats)):
+            return False
+        chats.append({"a": 0, "id": "claude-desktop", "busy": busy, "end": None, "at": active,
+                      "m": WORKING if busy else IDLE, "ctx": -1, "win": 0, "model": "Claude Desktop",
+                      "t": "Claude Desktop", "u": "Chat / Projects"})
+        return False
+
+    def read(self, once=False):
+        # Launch Services gives the helper its own permission identity. It opens stdout
+        # read/write, so a FIFO would keep its own reader alive. Closing a private PTY's
+        # master makes the helper's next write fail even if the bridge was killed.
+        import select
+        master, slave = os.openpty()
+        with os.fdopen(master, "rb", buffering=0) as stream, os.fdopen(slave, "wb", buffering=0):
+            os.fchmod(slave, 0o600)
+            args = ["/usr/bin/open", "-gjWn", "--stdout", os.ttyname(slave), self.app, "--args", "--once" if once else "--watch"]
+            proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                first = True
+                while select.select([stream], [], [], 2 if once else 6)[0]:
+                    value = stream.read(4096)[-1:]
+                    first = False
+                    self.record(value, time.time())
+                    if once:
+                        return
+                    if not load_config().get("claude_desktop", True):
+                        self.sample = (None, 0, 0)
+                        return
+                    if value == b"D" and not self.denied:
+                        log("Claude Desktop unavailable. Allow FIELD-04 Status in Device Control and Data Access (formerly Accessibility).")
+                    if value in (b"W", b"Q") and self.denied is not False:
+                        log("Claude Desktop status connected")
+                    if value in (b"W", b"Q", b"D"):
+                        self.denied = value == b"D"
+                if first:
+                    self.record(b"?", time.time())
+                    if not once:
+                        log("No reply from FIELD-04 Status. Check that macOS can open the helper.")
+            finally:
+                stream.close()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
+    def watch(self, once=False):
+        # A stalled or unavailable helper must never delay the bridge, Code scans or alerts.
+        while True:
+            if load_config().get("claude_desktop", True) and os.path.isdir(self.app):
+                try:
+                    self.read(once)
+                except OSError:
+                    if not once:
+                        log("Could not start FIELD-04 Status. Retrying in 15 seconds.")
+            else:
+                self.sample = (None, 0, 0)
+            if once:
+                return
+            time.sleep(15)
 
 
 class Claude:
@@ -693,6 +788,7 @@ class Alerts:
 class AI:
     def __init__(self):
         self.alerts = Alerts()
+        self.desktop = ClaudeDesktop() if MAC else None
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
         self.lock = threading.Lock()
         self.found = [time.monotonic() if installed(i) else -100 for i in range(3)]  # when each agent was last seen; this clock stops while the Mac sleeps
@@ -737,10 +833,11 @@ class AI:
     def snapshot(self):
         with self.lock:
             all_ss = [list(ss) for ss in self.all]
+        limited = self.desktop and self.desktop.merge(all_ss[0], time.time())
         cols = []
         for i in range(3):
             ss = all_ss[i]
-            if not self.present(i):  # "off" hides it; the rest is for boards with firmware older than 1.2
+            if not ss and not self.present(i):  # "off" hides it; the rest is for boards with firmware older than 1.2
                 cols.append({"off": 1, "m": ASLEEP, "s": "Not installed", "md": "", "c": -1, "w": -1, "n": "",
                              "h5": NONE, "h5r": "", "wk": NONE, "wkr": ""})
                 continue
@@ -755,6 +852,8 @@ class AI:
                 d["md"] = clean(s["model"], 23)
                 if s["ctx"] >= 0:
                     d["c"], d["w"] = round(s["ctx"] / 1000), round(s["win"] / 1000) or -1
+            if i == 0 and limited and d["m"] in (IDLE, ASLEEP):
+                d["s"] = "Code idle " + ago(time.time() - s["at"]) if ss and d["m"] == IDLE else "Code only"
             for k in ("h5", "wk"):
                 d[k], d[k + "r"] = self.limit(i, k)
             cols.append(d)
@@ -802,6 +901,8 @@ class Readings:
                 self.data |= d
 
     def start(self):
+        if self.ai.desktop:
+            threading.Thread(target=self.ai.desktop.watch, daemon=True).start()
         for fn, every in ((self.mac.controls, 2), (now_playing, 3), (top_apps, 3), (self.ai.scan, 2), (self.ai.poll, USAGE_EVERY)):
             threading.Thread(target=self.loop, args=(fn, every), daemon=True).start()
 
@@ -1372,6 +1473,8 @@ def main():
     if "--print" in sys.argv:
         readings.ai.poll(); readings.ai.scan()
         readings.update(mac.controls() | now_playing() | top_apps())
+        if readings.ai.desktop:
+            readings.ai.desktop.watch(once=True)
         time.sleep(1)
         return print(json.dumps(readings.snapshot(), indent=1, ensure_ascii=False))
     chosen = None

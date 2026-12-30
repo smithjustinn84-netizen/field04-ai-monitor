@@ -160,6 +160,7 @@ main() {
   HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
   SRC="$HERE/files"
   DEST="$HOME/Library/Application Support/FIELD-04"
+  STATUS="FIELD-04 Status.app"
   PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
   LOG="$HOME/Library/Logs/field04-bridge.log"
 
@@ -195,6 +196,13 @@ main() {
   mkdir "$STAGE/app"
   # cat, not cp, so the copies don't carry the "came from another computer" mark
   cat "$SRC/field04_bridge.py" >"$STAGE/app/field04_bridge.py"
+  /usr/bin/ditto "$SRC/$STATUS" "$STAGE/app/$STATUS" &&
+    /usr/bin/codesign --verify --strict "$STAGE/app/$STATUS" ||
+    fail "the Claude desktop status helper is missing or damaged."
+  if [ -e "$DEST/$STATUS" ] &&
+     [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$DEST/$STATUS/Contents/Info.plist" 2>/dev/null)" != local.field04.claude-status ]; then
+    fail "another app already uses $DEST/$STATUS. It was left alone."
+  fi
   cat "$SRC/config.json" >"$STAGE/app/config.json"
   [ -f "$SRC/field04-board.bin" ] && cat "$SRC/field04-board.bin" >"$STAGE/app/field04-board.bin"
   cat "$SRC/field04" >"$STAGE/field04"; chmod 755 "$STAGE/field04"
@@ -224,6 +232,8 @@ main() {
   LOG_START=$(cat "$LOG" 2>/dev/null | wc -c); LOG_START=$((LOG_START))
   RESULT=silent
   if stop_job && mv "$STAGE/app/field04_bridge.py" "$DEST/field04_bridge.py" &&
+     { [ ! -d "$DEST/$STATUS" ] || mv "$DEST/$STATUS" "$STAGE/old_status"; } &&
+     mv "$STAGE/app/$STATUS" "$DEST/$STATUS" &&
      { [ ! -f "$STAGE/app/field04-board.bin" ] || mv "$STAGE/app/field04-board.bin" "$DEST/field04-board.bin"; } &&
      { [ -n "$KEPT" ] || mv "$STAGE/app/config.json" "$DEST/config.json"; } &&
      mv "$STAGE/job.plist" "$PLIST" && chmod 644 "$PLIST" && start_job && wait_until_running; then
@@ -231,6 +241,8 @@ main() {
   else
     WHY=$(new_log | tail -5; cat "$STAGE/start.txt" 2>/dev/null)
     stop_job
+    [ -d "$STAGE/app/$STATUS" ] || mv "$DEST/$STATUS" "$STAGE/app/$STATUS"
+    [ ! -d "$STAGE/old_status" ] || mv "$STAGE/old_status" "$DEST/$STATUS"
     rm -f "$DEST/field04-board.bin"
     [ -f "$STAGE/old_board.bin" ] && mv "$STAGE/old_board.bin" "$DEST/field04-board.bin"
     if [ -f "$STAGE/old.plist" ] && [ -f "$STAGE/old_bridge.py" ]; then
@@ -255,6 +267,7 @@ main() {
   else say "  Board: not plugged in yet. Connect it by USB and it starts by itself"; fi
   [ -f "$DEST/field04-board.bin" ] && say "  Boards with firmware 1.3 or newer are now updated too. The screen goes dark for about a minute while that happens"
   say "$TOOLS"
+  say "  Optional Claude desktop activity on this Mac: field04 claude-status"
   [ -n "$KEPT" ] && say "  Your existing config.json was kept"
   if [ -L "$CLI_LINK" ] && [ "$(readlink "$CLI_LINK" 2>/dev/null)" = "$DEST/field04" ]; then
     say "  Helper command: field04 status | logs | restart | print | flash"
