@@ -37,6 +37,8 @@ from zoneinfo import ZoneInfo
 import psutil
 import serial
 from serial.tools import list_ports
+import field04_office as office
+from field04_office import fingerprint
 
 MAC = sys.platform == "darwin"
 if not MAC:
@@ -791,7 +793,14 @@ class Claude:
                     r["app"] = d.get("entrypoint") == "claude-desktop"
             elif t == "assistant":
                 m = d.get("message") or {}
+                # A tool result can already have arrived at the two-second
+                # scan. Look back to its tool call, never across a new prompt.
+                if "cue" not in r and "start" not in r:
+                    call = next((v for v in reversed(m.get("content") or []) if isinstance(v, dict)
+                                 and v.get("type") == "tool_use"), None)
+                    r["cue"] = (office.tool_cue(call.get("name"), call.get("input")) if call else 0), stamp(d)
                 if working is None:
+                    r["failed"] = bool(d.get("isApiErrorMessage"))
                     asks = any(isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in QUESTIONS for x in m.get("content") or [])
                     working = not asks and not d.get("isApiErrorMessage") and m.get("stop_reason") not in (
                         "end_turn", "stop_sequence", "refusal", "max_tokens", "model_context_window_exceeded")
@@ -812,7 +821,7 @@ class Claude:
         if "at" not in r or working is None:
             return None
         # A new conversation can be busy before its first usage record.
-        if "ctx" not in r and not working and r.get("end") != "ask":
+        if "ctx" not in r and not working and r.get("end") != "ask" and not r.get("failed"):
             return None
         return {"ctx": -1, "model": "Claude", "cwd": "", "app": False, **r, "working": working}
 
@@ -833,6 +842,7 @@ class Claude:
                 win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
                 name = self.model(s["model"])
                 out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age, s.get("end")), "ctx": s["ctx"], "win": win, "model": name,
+                            "failed": s.get("failed", False), "cue": s.get("cue"),
                             "project": folder(s["cwd"]), "thread": s.get("title"), "source": "Claude Code", "start": s.get("start"),
                             "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
                             "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
@@ -931,9 +941,16 @@ class Codex:
             t = p.get("type") if d.get("type") == "event_msg" else d.get("type")
             if t == "response_item" and p.get("type") == "configuration_update":
                 continue
+            if "cue" not in r and r["working"] is None:
+                if t == "response_item" and p.get("type") in ("function_call", "custom_tool_call", "web_search_call"):
+                    op = office.tool_cue(p.get("name") or p["type"], p.get("arguments", p.get("input")))
+                    r["cue"] = op, stamp(d)
+                elif t in ("exec_command_begin", "patch_apply_begin", "web_search_begin"):
+                    r["cue"] = office.tool_cue("web_search" if t == "web_search_begin" else t, p), stamp(d)
             if "at" not in r and t in ("item_completed", "response_item", "agent_message", "agent_reasoning", "user_message") and stamp(d):
                 r["at"] = stamp(d)
             if t in self.MARKERS and r["working"] is None and self.marker_time(d):
+                r["failed"] = t in ("turn_failed", "task_failed")
                 r["working"], r["end"] = t == "task_started", "done" if t == "task_complete" else None
                 r["turn"] = p.get("turn_id")
                 if r["working"]:
@@ -1099,6 +1116,7 @@ class Codex:
                             db.close()
                             db = None
                     at, working, end = self.activity(path, stat.st_size, s, turn)
+                    failed = turn[1] == "failed" if turn else s.get("failed", s.get("older", (None,))[0] in ("turn_failed", "task_failed"))
                     if not at or now - at >= RECENT:
                         continue
                     if end and now - at >= 60:
@@ -1118,6 +1136,7 @@ class Codex:
                     if cid in out and (at, not working) <= (out[cid]["at"], not out[cid]["busy"]):
                         continue
                     out[cid] = {"a": 1, "id": f"codex:{cid}", "busy": mood == WORKING, "end": end, "at": at, "m": mood,
+                                "failed": failed, "cue": s.get("cue") if not turn or turn_id == s.get("turn") else None,
                                 "project": folder(s["cwd"]), "thread": names.get(cid), "source": s["source"],
                                 "start": turn[2] if turn else s.get("start") or s.get("older", (None, 0))[1],
                                 "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
@@ -1337,6 +1356,7 @@ class Gemini:
             mood = WORKING if working else mood_of(False, now - at, end)
             project, source = self.workspaces.get(cid, ("", "Antigravity"))
             out.append({"a": 2, "id": cid, "busy": working, "end": end, "at": at, "m": mood,
+                        "failed": status in ("ERROR", "FAILED"),
                         "project": project, "thread": title, "source": source,
                         "ctx": -1, "win": 0, "model": "Antigravity", "t": title or "Antigravity chat", "u": "", "steps": steps})
         self.running, self.finished = running, finished
@@ -1375,18 +1395,15 @@ class Gemini:
 
 
 INBOX = len(NAMES)  # a separate view, never an agent index
+ATTENTION = INBOX + 1
 MAX_FINISHES = 64
-
-
-def fingerprint(agent, chat_id):
-    """Rejoin a finish with a recent chat without storing its path, ID, project or title."""
-    return hashlib.sha256(f"{agent}:{chat_id}".encode()).hexdigest()[:32]
 
 
 class WorkHistory:
     """Access under Alerts.lock. Read receipts expire with the inbox, totals don't."""
     def __init__(self, path=None):
         self.path, self.totals, self.entries = path, [0] * len(NAMES), []
+        self.news = office.Newsroom()
         if not path:
             return
         try:
@@ -1406,6 +1423,7 @@ class WorkHistory:
                 last = e["id"]
             self.totals, self.entries = totals, entries[:MAX_FINISHES]
             self.entries = [e for e in self.entries if time.time() - e["at"] < RECENT]
+            self.news.restore(data, self.entries, totals, time.time())
         except FileNotFoundError:
             pass
         except (OSError, ValueError, KeyError, TypeError):
@@ -1420,7 +1438,8 @@ class WorkHistory:
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(self.path),
                                              prefix=".office-", delete=False) as f:
                 tmp = f.name
-                json.dump({"totals": self.totals, "entries": self.entries}, f)
+                json.dump({"totals": self.totals, "entries": self.entries,
+                           "days": self.news.days, "styles": self.news.styles}, f)
             os.replace(tmp, self.path)
         except OSError as e:
             log("Cannot save office history:", type(e).__name__)
@@ -1432,7 +1451,7 @@ class WorkHistory:
 
     def trim(self, now):
         remaining = [e for e in self.entries if now - e["at"] < RECENT]
-        if len(remaining) != len(self.entries):
+        if self.news.trim(now) or len(remaining) != len(self.entries):
             self.entries = remaining
             self.save()
 
@@ -1441,6 +1460,7 @@ class WorkHistory:
         self.totals[a] += 1
         event = sum(self.totals)
         self.entries.insert(0, {"a": a, "id": event, "chat": fingerprint(a, s["id"]), "at": int(now), "new": True})
+        self.news.finish(self.entries[0], self.totals[a])
         del self.entries[MAX_FINISHES:]
         self.save()
         return event
@@ -1452,6 +1472,50 @@ class WorkHistory:
                 e["new"], changed = False, True
         if changed:
             self.save()
+
+
+def attention_items(sessions, cols, build, now):
+    """Collect every agent before the Sessions cutoff. Silence never implies a failure."""
+    items = []
+    for chats in sessions:
+        for s in chats:
+            age = now - s["at"]
+            if s["m"] == WAITING:
+                kind = 1
+            elif s.get("failed") and not s["busy"] and 0 <= age < 86400:
+                kind = 2
+            elif s["m"] == WORKING and age >= office.QUIET_SECONDS:
+                kind = 4
+            else:
+                continue
+            a = s["a"]
+            items.append((kind, s["at"], a, s, {"p": clean(s.get("project"), 64) or NAMES[a],
+                          "t": clean(s.get("thread") or s.get("t"), 90) or "Untitled thread",
+                          "g": ago(max(0, age)), "src": NAMES[a]}))
+    if build["s"] == office.BROKEN:
+        items.append((3, now, 0, None, {"p": build["repo"], "t": build.get("job") or build["flow"],
+                                        "key": build["key"], "src": "GitHub", "g": "Open"}))
+    for a, col in enumerate(cols):
+        for k, label in (("h5", "5-hour"), ("wk", "Weekly")):
+            used, forecasted = col.get(k, NONE), col.get(k + "f", 0)
+            if used < 90 and forecasted >= 0:
+                continue
+            msg = f"{label} limit at {used}%"
+            if forecasted < 0 and used < 100:
+                msg += " - full in ~" + duration(-forecasted * 60)
+            items.append((5, -used, a, None, {"p": NAMES[a], "t": msg, "g": "View", "src": "Usage"}))
+    return sorted(items, key=lambda item: item[:3])
+
+
+def attention_page(items, request, target):
+    _, _, page, token = request
+    page = min(page, max(0, (len(items) - 1) // THREAD_ROWS))
+    rows = []
+    for kind, _, agent, chat, row in items[page * THREAD_ROWS:(page+1) * THREAD_ROWS]:
+        if chat:
+            row.update(target(agent, chat))
+        rows.append(dict(row, a=agent, reason=kind))
+    return {"a": ATTENTION, "tab": 0, "p": page, "id": token, "active": len(items), "rows": rows}
 
 
 def inbox_page(entries, sessions, request, now, target):
@@ -1593,6 +1657,7 @@ class AI:
     def __init__(self, history_path=None):
         self.alerts = Alerts(history_path)
         self.taps = TapTargets()
+        self.builds = office.BuildWatch(clean)
         self.office = OfficeSeats()
         self.desktop = ClaudeDesktop() if MAC else None
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
@@ -1644,6 +1709,8 @@ class AI:
             entries = [dict(e) for e in self.alerts.history.entries]
             totals = self.alerts.history.totals.copy()
             since = self.alerts.since.copy()
+            styles = self.alerts.history.news.styles.copy()
+            paper = self.alerts.history.news.paper(all_ss, now, clean) if not request else None
         self.taps.begin()
         limited = self.desktop and self.desktop.merge(all_ss[0], now)
         cols = []
@@ -1659,6 +1726,8 @@ class AI:
                 s = min(ss, key=session_order)
                 tasks[i] = s
                 d.update(activity(ss))
+                if office.current_cue(s, now) == office.FAILED:
+                    d["s"] = "Failed"
                 d["md"] = clean(s["model"], 23)
             if i == 0 and limited and d["m"] in (IDLE, ASLEEP):
                 d["s"] = "Code idle " + ago(time.time() - s["at"]) if ss and d["m"] == IDLE else "Code only"
@@ -1673,24 +1742,33 @@ class AI:
         rows = sorted((s for ss in all_ss for s in ss), key=session_order)[:7]
         ses = [{"a": s["a"], "m": s["m"], "p": round(100 * s["ctx"] / s["win"]) if s["ctx"] >= 0 and s["win"] else -1,
                 "c": round(s["ctx"] / 1000) if s["ctx"] >= 0 else -1, "t": clean(s["t"], 63), "u": clean(s["u"], 47),
-                "g": ago(now - s["at"]), **self.taps.add(s["a"], s)} for s in rows]
+                "g": "Failed" if office.current_cue(s, now) == office.FAILED else ago(now - s["at"]),
+                **self.taps.add(s["a"], s)} for s in rows]
         with self.lock:
             self.shown = rows
             seats, guests = self.office.arrange(cols, all_ss, tasks)
         al = self.alerts.current()
         result = {"ai": cols, "ses": ses, "browse": 1, "wins": totals, "unread": sum(e["new"] for e in entries)}
+        cfg = load_config()
+        build = self.builds.snapshot(cfg)
+        items = attention_items(all_ss, cols, build, now)
+        season, weather = office.scenery(now, cfg)
+        result.update(styles=styles, gh=build, due=len(items), season=season, weather=weather)
+        if paper:
+            result["paper"] = paper
         bubbles = []
         for i, s in tasks.items():
-            if s["m"] not in (WORKING, WAITING, FINISHED):
+            op = office.current_cue(s, now)
+            if s["m"] not in (WORKING, WAITING, FINISHED) and op != office.FAILED:
                 continue
             a = s["a"]
             start = s.get("start") or since.get((a, s.get("id")))
             if s["m"] == WORKING:
                 age = ago(now - start) if isinstance(start, (float, int)) and 0 < start <= now else "Live"
             else:
-                age = "Ask" if s["m"] == WAITING else "Done"
+                age = "Ask" if s["m"] == WAITING else "Failed" if op == office.FAILED else "Done"
             bubbles.append({"i": i, "a": a, "p": clean(s.get("project") or s.get("source") or NAMES[a], 31),
-                            "t": clean(s.get("thread"), 47) or cols[a]["s"], "g": age, **self.taps.add(a, s)})
+                            "t": clean(s.get("thread"), 47) or cols[a]["s"], "g": age, "op": op, **self.taps.add(a, s)})
         if bubbles:
             result["tasks"] = bubbles
         if seats:
@@ -1699,6 +1777,9 @@ class AI:
             result["al"] = al
         if request:
             who = request[0]
+            if who == ATTENTION:
+                result["view"] = attention_page(items, request, self.taps.add)
+                return result
             if who == INBOX:
                 result["view"] = inbox_page(entries, all_ss, request, now, self.taps.add)
                 return result
@@ -1755,6 +1836,7 @@ class Readings:
                 self.data |= d
 
     def start(self):
+        threading.Thread(target=self.ai.builds.poll, args=(load_config, log), daemon=True).start()
         if self.ai.desktop:
             threading.Thread(target=self.ai.desktop.watch, daemon=True).start()
         for fn, every in ((self.mac.controls, 2), (now_playing, 3), (top_apps, 3), (self.ai.scan, 2), (self.ai.poll, USAGE_EVERY)):
@@ -2087,6 +2169,7 @@ class Link:
         self.thread_expiry = 0
         self.inbox_through = 0
         self.targets = {}
+        self.build_key, self.last_prank = None, None
         self.radio, self.answered = getattr(port, "radio", False), 0
         self.bt, self.key_sent, self.key_ok, self.bt_told = None, 0, None, False
 
@@ -2100,8 +2183,23 @@ class Link:
 
     def send(self, d):
         self.q += 1
+        def wire():
+            return json.dumps({"q": self.q} | d, separators=(",", ":"), ensure_ascii=False).encode() + b"\n"
+        packet = wire()
+        # The same 8 KiB line limit applies to USB and Bluetooth. In extreme
+        # escaped-text frames give the open drawer priority over background text.
+        if "ai" in d and len(packet) > 8191:
+            for row in d.get("ses", []):
+                row["u"] = clean(row.get("u"), 18)
+                row["t"] = clean(row.get("t"), 36)
+            if "ctl" in d:
+                d["ctl"].update(mt="", ma="")
+            packet = wire()
+            while len(packet) > 8191 and d.get("ses"):
+                d["ses"].pop()
+                packet = wire()
         try:
-            self.s.write(json.dumps({"q": self.q} | d, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+            self.s.write(packet)
         except serial.SerialTimeoutException:
             raise Stuck from None
         if self.last_ack is None:
@@ -2171,9 +2269,41 @@ class Link:
         elif e == "boot":
             self.thread_request = None
             self.targets = {}
+            self.build_key, self.last_prank = None, None
             log("board started:", m.get("fw")); self.quiet_until = time.time() + 0.5
+        elif e == "prank":
+            n = m.get("n")
+            if type(n) is int and 0 < n <= 0x7fffffff and n != self.last_prank:
+                self.last_prank = n
+                with self.r.ai.alerts.lock:
+                    history = self.r.ai.alerts.history
+                    history.news.prank(time.time())
+                    history.save()
+                self.dirty = True
         elif e == "error":
             log("board error:", m.get("why"))
+        elif m.get("cmd") == "style":
+            a, style = m.get("a"), m.get("style")
+            if type(a) is int and 0 <= a < len(NAMES) and type(style) is int:
+                with self.r.ai.alerts.lock:
+                    history = self.r.ai.alerts.history
+                    if 0 <= style <= office.unlocked(history.totals[a]) + 1 and history.news.styles[a] != style:
+                        history.news.styles[a] = style
+                        history.save()
+                        self.dirty = True
+        elif m.get("cmd") == "build":
+            key = m.get("key")
+            if type(key) is int and self.build_key == key:
+                message, ok = self.r.ai.builds.open(key, load_config())
+            else:
+                message, ok = "Build changed. Tap again", False
+            self.toast, self.dirty = {"toast": message, "ok": ok}, True
+        elif m.get("cmd") == "attention":
+            page, token = m.get("p"), m.get("id")
+            if type(page) is int and type(token) is int and 0 <= page <= 65535 and 1 <= token <= 65535:
+                values = ATTENTION, 0, page, token
+                self.dirty |= self.thread_request != values
+                self.thread_request, self.thread_expiry = values, time.monotonic() + 12
         elif m.get("cmd") == "inbox":
             tab, page, token = (m.get(key) for key in ("tab", "p", "id"))
             if (all(type(x) is int for x in (tab, page, token)) and tab in (0, 1)
@@ -2322,6 +2452,7 @@ class Link:
         d = self.r.snapshot(self.thread_request) if self.thread_request else self.r.snapshot()
         if "wins" in d:
             self.targets = self.r.ai.taps.visible
+            self.build_key = d.get("gh", {}).get("key")
             self.inbox_through = d.get("view", {}).get("through", 0)
         al = d.get("al")
         if al and self.acked and (self.fw or (1, 2)) < (1, 4) and al["id"] > self.told and not self.toast:
@@ -2395,6 +2526,7 @@ def main():
     mac = Mac() if MAC else pc.computer()
     readings = Readings(mac, os.path.join(HERE, ".office.json"))
     if "--print" in sys.argv:
+        readings.ai.builds.refresh(load_config())
         readings.ai.poll(); readings.ai.scan()
         readings.update(mac.controls() | now_playing() | top_apps())
         if readings.ai.desktop:

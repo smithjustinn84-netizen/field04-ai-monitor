@@ -13,6 +13,7 @@ extern "C" {
 #endif
 bool office_init(lv_obj_t *screen, lv_obj_t *dashboard);
 bool office_visible(void);
+uint16_t *office_preview_frame(const state_t *s, int group, uint32_t tick);
 void office_open(const state_t *s);
 void office_close(void);
 void office_sync(const state_t *s, bool alert);

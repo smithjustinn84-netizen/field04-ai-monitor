@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $UvVersion = '0.14.0'   # downloads Python and the parts; removed again afterwards
 $UvSha = @{ x86_64 = '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f'; aarch64 = '8499027486706f43a068b484e8ff22cc2eafe84d9207da46de848832544ff404' }
 $PyVersion = '3.13.18'
-$Files = 'field04_bridge.py', 'field04_pc.py', 'field04-board.bin'
+$Files = 'field04_bridge.py', 'field04_office.py', 'field04_pc.py', 'field04-board.bin'
 if (-not $env:LOCALAPPDATA) { Write-Host 'FIELD-04 was not installed: this account has no app data folder.'; exit 1 }
 $Src = Join-Path $PSScriptRoot 'files'; $Dest = Join-Path $env:LOCALAPPDATA 'FIELD-04'; $Log = Join-Path $Dest 'bridge.log'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'

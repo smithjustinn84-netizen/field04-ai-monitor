@@ -9,6 +9,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "${work:?}"' EXIT
 mkdir -p "$work/files" "$work/linux/FIELD-04" "$work/windows/FIELD-04"
 cat ../field04_bridge.py >"$work/files/field04_bridge.py"
+cat ../field04_office.py >"$work/files/field04_office.py"
 cat ../field04_pc.py >"$work/files/field04_pc.py"
 cat ../config.json >"$work/files/config.json"
 cat requirements-pc.txt >"$work/files/requirements.txt"

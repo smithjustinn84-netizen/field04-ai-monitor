@@ -41,7 +41,7 @@ main() {
       rm -rf "$dest/FIELD-04 Status.app"
     fi
     for d in "$dest"/runtime-* "$dest"/.stage.*; do [ -d "$d" ] && rm -rf "$d"; done
-    rm -f "$dest/field04_bridge.py" "$dest/config.json" "$dest/field04-board.bin" "$dest/.board-update.json" "$dest/.office.json" "$dest/.bluetooth-key" "$dest/field04" "$dest/Uninstall FIELD-04.command" "$dest/.DS_Store"
+    rm -f "$dest/field04_bridge.py" "$dest/field04_office.py" "$dest/config.json" "$dest/field04-board.bin" "$dest/.board-update.json" "$dest/.office.json" "$dest/.bluetooth-key" "$dest/field04" "$dest/Uninstall FIELD-04.command" "$dest/.DS_Store"
     if [ -n "$(ls -A "$dest" | grep -vxF .field04-install)" ]; then
       say "Left in place, because it holds files the installer didn't make: $dest"
     else

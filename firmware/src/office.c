@@ -26,6 +26,9 @@ static panel_t pressed_panel;
 static scene_id_t pressed_preview;
 static uint32_t album_at;
 static int shown_light = -1;
+static lv_obj_t *server, *paper;
+static int build_key, build_status, pending, clicked_build, clicked_page;
+static bool plus;
 static int levels[AI_COUNT], pressed_task;
 static bool work;
 static struct {
@@ -48,6 +51,7 @@ static uint32_t frame, last, delay_ms;
 static uint32_t ambient;
 static bool paused;
 static lv_obj_t *dashboard_body;
+static uint16_t *room_pixels;
 static mischief_t book, visit;
 static dropins_t flights;
 static prank_t prank;
@@ -167,6 +171,8 @@ static void controls(void) {
     update_label(back, work && free ? "Back" : "Tap to return");
     visible(toss, free && ready());
     visible(play, !gallery.page && !life.panel && !demo && (story || ((ready() || regulars) && !caught)));
+    visible(server, plus && build_status != GH_OFF && free && !playing());
+    visible(paper, plus && free && !playing());
     visible(caption, prank.kind != QUIET);
     update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : ready() ? "Prank" : "Visit");
     bool recall = prank.payback && (!is_signature(prank.kind) || beat < 9);
@@ -195,6 +201,7 @@ static void render(void) {
         stage_reset(light, absent, guests, party, levels);
     }
     stage_ambient(ambient);
+    work_time(ambient);
     draw_meters(reset);
     // Time the next half-beat from the start of this drawing. Complex
     // poses otherwise push the plane into the following character frame.
@@ -575,6 +582,7 @@ void office_tick(void) {
         if (prank.rider && (beat == ARRIVE || beat == ARRIVE + cues[prank.kind].duration)) controls();
         if (prank.payback && is_signature(prank.kind) && beat == 9) controls();
         if (beat == prank_impact(prank)) {
+            if (prank.kind > QUIET && prank.kind < GAG_COUNT) ui_prank_landed();
             remember_prank(guests ? &visit : &book, prank);
             controls();
         }
@@ -614,6 +622,28 @@ void office_tick(void) {
 }
 bool office_visible(void) {
     return active;
+}
+// The workshop borrows the hidden room's buffer. None of the live players,
+// assignments, timers or prank journals take part in an audition.
+uint16_t *office_preview_frame(const state_t *s, int group, uint32_t tick) {
+    if (active || !room_pixels || (unsigned)group > 1) return NULL;
+    static avatar_t sample[AI_COUNT];
+    if (!tick) {
+        int unlocked[AI_COUNT];
+        for (int i = 0; i < AI_COUNT; i++) {
+            int mood = group && i == 1 ? MOOD_IDLE : group && i == 2 ? MOOD_WAITING : MOOD_WORKING;
+            sample[i] = (avatar_t){.who = i, .mood = mood, .scale = 6, .bg = UINT32_MAX};
+            unlocked[i] = reward_level(s->wins[i]);
+        }
+        work_sync(s);
+        work_examples(group);
+        stage_reset(1, 0, 0, false, unlocked);
+        repaint = true; // restore the entire live office on the next visit
+    }
+    stage_ambient(tick);
+    work_time(tick);
+    draw_sketch((prank_t){0}, -1, 0, tick, sample, 0, &(gallery_t){0});
+    return room_pixels + 88 * 800; // only the stage, never the live clock or meters
 }
 uint32_t office_frame(void) {
     return frame;
@@ -686,6 +716,31 @@ void office_sync(const state_t *s, bool alert) {
     bool blocked = alert, handoff = false;
     update_label(clock_label, s->time);
     work = s->work;
+    changed |= plus != s->plus || build_status != s->build.status || pending != s->due;
+    plus = s->plus;
+    work_sync(s);
+    build_status = LV_CLAMP(0, s->build.status, GH_EMPTY);
+    build_key = s->build.key;
+    pending = s->due;
+    if (plus) {
+        static const char *const status_text[] = {"Off",    "Checking", "Running", "Passed",
+                                                  "Failed", "Stopped",  "Offline", "No runs"};
+        char summary[16];
+        if (build_status == GH_RUNNING && s->build.total > 0)
+            snprintf(summary, sizeof summary, "%d/%d jobs", LV_MIN(s->build.done, 999), LV_MIN(s->build.total, 999));
+        else
+            snprintf(summary, sizeof summary, "%s", status_text[build_status]);
+        update_label(lv_obj_get_child(server, 1), summary);
+        tint(lv_obj_get_child(server, 1), build_status == GH_FAIL   ? 0xff9585
+                                          : build_status == GH_PASS ? MINT
+                                                                    : 0xffd778);
+        if (pending)
+            snprintf(summary, sizeof summary, "%d item%s", LV_MIN(pending, 999), pending == 1 ? "" : "s");
+        else
+            strcpy(summary, "Edition");
+        update_label(lv_obj_get_child(paper, 0), pending ? "Review" : "Daily");
+        update_label(lv_obj_get_child(paper, 1), summary);
+    }
     char mail[24] = "Inbox";
     if (s->unread) snprintf(mail, sizeof mail, "Inbox  %d", s->unread);
     update_label(lv_obj_get_child(inbox, 0), mail);
@@ -728,9 +783,10 @@ void office_sync(const state_t *s, bool alert) {
             repaint = changed = true;
         }
         const task_t *t = &s->tasks[i];
-        task[i].key = !data->off && t->key > 0 && data->mood >= MOOD_WAITING ? t->key : 0;
+        int op = work_op(i);
+        task[i].key = !data->off && t->key > 0 && (data->mood >= MOOD_WAITING || op == OP_FAILED) ? t->key : 0;
         if (task[i].key) {
-            unsigned accent_color = data->mood == MOOD_WAITING ? 0xffd166 : ink;
+            unsigned accent_color = data->mood == MOOD_WAITING ? 0xffd166 : op == OP_FAILED ? 0xff8875 : ink;
             update_label(task[i].project, t->project);
             update_label(task[i].title, t->title);
             update_label(task[i].elapsed, t->elapsed);
@@ -752,7 +808,7 @@ void office_sync(const state_t *s, bool alert) {
         bool low = data->h5 >= 85 || data->wk >= 85;
         if (data->off)
             off |= SEAT(i);
-        else if (data->mood == MOOD_WAITING)
+        else if (data->mood == MOOD_WAITING || op == OP_FAILED)
             blocked = true;
         else if (data->mood == MOOD_IDLE || data->mood == MOOD_WORKING)
             seats |= SEAT(i);
@@ -762,6 +818,8 @@ void office_sync(const state_t *s, bool alert) {
         visible(arrow[i], s->browse && !data->off);
         changed |= readings(i, data);
         const char *state = data->off ? "Away" : !strcmp(data->status, "No recent chats") ? "Inactive" : data->status;
+        static const char *const jobs[] = {"", "Reading", "Writing", "Testing", "Searching", "Your turn", "Failed"};
+        if (!data->off && op && !strstr(data->status, " working")) state = jobs[op];
         const lv_font_t *font = strlen(state) > 10 ? &font_16 : &font_20;
         if (lv_obj_get_style_text_font(status[i], 0) != font) {
             lv_obj_set_style_text_font(status[i], font, 0);
@@ -772,7 +830,7 @@ void office_sync(const state_t *s, bool alert) {
                          : a->mood == MOOD_WAITING  ? 0xffce57
                          : a->mood == MOOD_FINISHED ? 0x7affa5
                                                     : 0xfff1db;
-        tint(status[i], color);
+        tint(status[i], op == OP_FAILED ? 0xff927b : color);
     }
     paused = blocked;
     bool was_ready = ready(), had_regular = regulars != 0;
@@ -849,6 +907,34 @@ static lv_obj_t *key(int x, int w, const char *name, unsigned color, lv_event_cb
 }
 static void tap_awards(lv_event_t *e) { (void)e; ui_awards(); }
 static void tap_inbox(lv_event_t *e) { (void)e; ui_inbox(); }
+static void tap_notice(lv_event_t *e) {
+    bool git = lv_event_get_target(e) == server;
+    int destination = git ? BUILD_PAGE : pending ? ATTENTION_PAGE : DAILY_PAGE;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        clicked_build = build_key;
+        clicked_page = destination;
+    } else if (active && plus && !prank.kind && !gallery.page && !playing() && !life.panel &&
+               clicked_page == destination) {
+        if (git && clicked_build != build_key) return;
+        if (git && build_status == GH_FAIL && build_key > 0)
+            ui_open_build(build_key);
+        else
+            ui_show(destination);
+    }
+}
+static lv_obj_t *notice(int x, const char *name) {
+    lv_obj_t *obj = lv_obj_create(scene);
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_pos(obj, x, 14);
+    lv_obj_set_size(obj, 158, 68);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(obj, tap_notice, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(obj, tap_notice, LV_EVENT_CLICKED, NULL);
+    label(obj, 104, 10, 96, &font_20, 0xfff1db, name);
+    label(obj, 104, 37, 96, &font_16, 0xffd778, "");
+    visible(obj, false);
+    return obj;
+}
 static void tap_task(lv_event_t *e) {
     int i = (intptr_t)lv_event_get_user_data(e);
     if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
@@ -903,6 +989,7 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     life_init(book.random ^ 0x4c494645u);
     visit.random = book.random ^ 0xc01dcafeu;
     uint16_t *pixels = base + ROOM_W * ROOM_H;
+    room_pixels = pixels;
     dashboard_body = dashboard;
     scene = lv_obj_create(screen);
     lv_obj_remove_style_all(scene);
@@ -922,6 +1009,8 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     glide = lv_timer_create(halfway, 55, NULL);
     lv_timer_pause(glide);
     clock_label = label(scene, 400, 23, 134, &font_44, 0xffe7aa, "");
+    server = notice(10, "GitHub");
+    paper = notice(632, "Daily");
     cast_list = lv_obj_create(scene);
     lv_obj_remove_style_all(cast_list);
     lv_obj_remove_flag(cast_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);

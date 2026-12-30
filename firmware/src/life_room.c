@@ -147,6 +147,16 @@ void life_scenery(const sky_mask_t *sky, uint32_t tick) {
     scene_id_t id = life.now.id;
     scene_id_t weather = rehearsing() ? (id >= RAIN && id <= LEAVES ? id : STILL) : life.weather;
     if (weather) weather_layer(sky, tick, weather);
+    else if (!rehearsing() && office_weather() == 3) {
+        // Petals drift through the same masked panes as snow and leaves.
+        for (int i = 0; i < 24; i++) {
+            int t = (tick + 37u * i) % 2400;
+            int y = (i * 53 + t / (1 + i % 2)) % 100;
+            int x = (i * 83 + t / (3 + i % 3) + wave(t / 5 + i) + 400) % 400;
+            glass(sky, x, y, 3, 2, PINK);
+            glass(sky, x + (t / 5 % 2 ? 1 : -1), y - 1, 2, 1, 0xffedd4);
+        }
+    }
     int period = rehearsing() ? id : life.period;
     if (id == ARRIVAL) blinds(show.t);
     if (period == SUNSET || period == BLANKETS) {

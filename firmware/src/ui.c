@@ -3,6 +3,7 @@
 #include "report.h"
 #include "office.h"
 #include "life.h"
+#include "bulletin.h"
 #include <stdio.h>
 #include <string.h>
 static const char *APP[AI_COUNT] = {"Claude", "ChatGPT", "Antigravity"};
@@ -13,7 +14,8 @@ static void (*sleep_cb)(void);
 static state_t S;
 static bool have, live, office_ready;
 static int cur_page;
-static lv_obj_t *b_lock, *b_office, *b_inbox, *b_forecast;
+static lv_obj_t *b_lock, *b_office, *b_inbox, *b_forecast, *b_review;
+static bool bulletin_office;
 static const char *host(const char *mac, const char *pc) { return S.pc ? pc : mac; }
 static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep, *b_focus_hdr, *toast, *body;
 static lv_timer_t *toast_timer;
@@ -130,6 +132,17 @@ static void target_command(const char *cmd, int key) {
     tx(b);
 }
 void ui_open_task(int key) { target_command("go", key); }
+void ui_open_build(int key) {
+    target_command("build", key);
+}
+void ui_prank_landed(void) {
+    static unsigned number;
+    if (!live || !S.plus) return;
+    char b[48];
+    number = number % 0x7fffffff + 1;
+    snprintf(b, sizeof b, "{\"evt\":\"prank\",\"n\":%u}", number);
+    tx(b);
+}
 static void on_row(lv_event_t *e) {
     int i = (intptr_t)lv_event_get_user_data(e);
     if (!live || i >= S.n_ses) return;
@@ -207,7 +220,20 @@ static void update_hdr(void) {
     set(lv_obj_get_child(b_inbox, 0), b);
     tint(lv_obj_get_child(b_inbox, 0), S.unread ? C_BG : C_TEXT);
     lv_obj_set_style_bg_color(b_inbox, H(S.unread ? C_WAIT : C_BTN), 0);
-    lv_obj_set_width(l_date, work ? 216 : 300);
+    bool extra = work && S.plus;
+    show(b_review, extra);
+    lv_obj_set_width(l_date, extra ? 88 : work ? 216 : 300);
+    if (extra) {
+        char day[12];
+        snprintf(day, sizeof day, "%.3s", S.date);
+        set(l_date, day);
+        if (S.due)
+            snprintf(b, sizeof b, "Review  %d", LV_MIN(S.due, 999));
+        else
+            strcpy(b, "Review");
+        set(lv_obj_get_child(b_review, 0), b);
+        tint(lv_obj_get_child(b_review, 0), S.due ? C_WAIT : C_MAC);
+    }
     const lv_font_t *date_font = work ? &font_16 : &font_20;
     if (lv_obj_get_style_text_font(l_date, 0) != date_font) {
         lv_obj_set_style_text_font(l_date, date_font, 0);
@@ -253,9 +279,36 @@ static void focus_tick(lv_timer_t *t) {
     focus_label();
 }
 void ui_set_sleep_cb(void (*cb)(void)) { sleep_cb = cb; }
+static void close_bulletin(bool forecast) {
+    bulletin_close(live);
+    show(body, true);
+    lv_display_trigger_activity(lv_display_get_default());
+    if (forecast) {
+        open_report(false);
+        report_office = bulletin_office;
+    } else if (live && have && bulletin_office) {
+        office_open(&S);
+        office_sync(&S, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
+    }
+}
+static void open_bulletin(int n, bool automatic) {
+    if (!live || !S.plus) return;
+    if (!bulletin_visible()) bulletin_office = office_visible();
+    office_close();
+    show(body, false);
+    bulletin_open(n, automatic);
+}
 void ui_show(int n) {
     close_report(false);
     if (desk.who >= 0) close_desk(live);
+    if (n >= ATTENTION_PAGE && n <= DAILY_PAGE) {
+        open_bulletin(n, false);
+        return;
+    }
+    if (bulletin_visible()) {
+        bulletin_close(live);
+        show(body, true);
+    }
     if (n == INBOX_PAGE) { ui_inbox(); return; }
     if (n == FORECAST_PAGE || n == AWARDS_PAGE) { open_report(n == AWARDS_PAGE); return; }
     if (n == OFFICE_PAGE) {
@@ -789,6 +842,10 @@ static void build_controls(lv_obj_t *p) {
 static void animate(lv_timer_t *t) {
     (void)t;
     if (!lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) avatar_draw(&al.av);
+    if (bulletin_visible()) {
+        bulletin_tick();
+        return;
+    }
     if (!lv_obj_has_flag(report, LV_OBJ_FLAG_HIDDEN)) {
         if (lv_display_get_inactive_time(lv_display_get_default()) >= 90000) close_report(true);
         return;
@@ -802,7 +859,22 @@ static void animate(lv_timer_t *t) {
         }
         return;
     }
-    if (office_visible()) { office_tick(); return; }
+    if (office_visible()) {
+        // One evening edition during an idle office. Never interrupt a task,
+        // question, focus session or scene. The page returns on its own.
+        if (S.plus && bulletin_evening_due() && focus_left < 0 && !*office_action() &&
+            lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN) &&
+            lv_display_get_inactive_time(lv_display_get_default()) >= 180000) {
+            bool busy = false;
+            for (int i = 0; i < AI_COUNT; i++) busy |= S.ai[i].mood == MOOD_WORKING || S.ai[i].mood == MOOD_WAITING;
+            if (!busy) {
+                open_bulletin(DAILY_PAGE, true);
+                return;
+            }
+        }
+        office_tick();
+        return;
+    }
     if (office_ready && live && have && focus_left < 0 && lv_display_get_inactive_time(lv_display_get_default()) >= 180000) {
         ui_show(OFFICE_PAGE);
         if (office_visible()) return;
@@ -838,10 +910,18 @@ void ui_updating(void) {
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
-    if (!on) { close_report(false); close_desk(false); office_close(); show(al.box, false); }
-    if (!on && office_ready)
-        life_offline();
-    else lv_display_trigger_activity(lv_display_get_default());
+    if (!on) {
+        if (bulletin_visible()) {
+            bulletin_close(false);
+            show(body, true);
+        }
+        close_report(false);
+        close_desk(false);
+        office_close();
+        if (office_ready) life_offline();
+        show(al.box, false);
+    } else
+        lv_display_trigger_activity(lv_display_get_default());
     set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
     if (!on) for (int i = 0; i < AI_COUNT; i++) col[i].av.mood = MOOD_ASLEEP;
@@ -934,6 +1014,10 @@ void ui_update(const state_t *s) {
     update_alert(s);
     update_desk();
     update_report();
+    if (bulletin_visible() && !S.plus)
+        close_bulletin(false);
+    else
+        bulletin_update();
     office_sync(s, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
     set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
     update_hdr();
@@ -959,6 +1043,8 @@ void ui_init(void (*send_line)(const char *)) {
     lv_obj_add_flag(b_office, LV_OBJ_FLAG_HIDDEN);
     b_inbox = button(sc, 570, 4, 126, 38, "Inbox", &font_20, on_inbox, NULL);
     b_forecast = button(sc, 332, 4, 108, 38, "Forecast", &font_16, on_forecast, NULL);
+    b_review = button(sc, 196, 4, 126, 38, "Review", &font_16, on_tab, (void *)(intptr_t)ATTENTION_PAGE);
+    show(b_review, false);
     show(b_inbox, false);
     show(b_forecast, false);
     b_sleep = button(sc, 706, 4, 74, 38, "Sleep", &font_16, on_sleep, NULL);
@@ -974,6 +1060,7 @@ void ui_init(void (*send_line)(const char *)) {
     office_ready = office_init(sc, body);
     report = report_init(sc, on_report);
     build_desk(sc);
+    bulletin_init(sc, &S, tx, close_bulletin);
     build_alert(sc);
     toast = fill(sc, 200, 356, 400, 52, C_TRACK, 10);
     lv_obj_set_style_border_width(toast, 2, 0);

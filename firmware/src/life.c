@@ -190,6 +190,12 @@ void life_signals(const state_t *s, int regulars, int finished, int awards, bool
                   : life.hour < 20 ? SUNSET
                                    : BLANKETS;
     life.weather = life.clock_ok ? weather(life.hour * 2 + life.minute / 30) : STILL;
+    if (s->plus) {
+        // The scene director and the sky share the same season. A rainy day
+        // can still bring the original half-hour thunderstorm.
+        static const scene_id_t scene[] = {STILL, RAIN, SNOW, STILL, LEAVES};
+        if (s->weather != 1 || life.weather != THUNDER) life.weather = scene[LV_CLAMP(0, s->weather, 4)];
+    }
     if (blocked) {
         life.culprit = -1;
         life.knocks = 0;

@@ -1,5 +1,6 @@
 #pragma once
 // Layer paws, ears and a curling tail on a single 32 x 24 indexed tile.
+#include "decor.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -74,5 +75,27 @@ static void kitten(int frame, int doze, int blink, int tail) {
     if (!doze) {
         rows(7, h + 12, "333333\n.7337.\n..77..");
         rows(15, h + 10, ".44\n44.");
+    }
+}
+
+// Keep the paws planted at the same point in every story as the resident grows.
+// With an older bridge the resident keeps the original 2x tile and no collar.
+static inline void resident_tile(pixel_box box, int x, int feet, int age, bool flip, bool walk, int bounce, int clip) {
+    int width = age < 0 ? 64 : 46 + age * 6, height = width * 3 / 4;
+    for (int j = 0; j < 24; j++) {
+        int y = feet - height + height * j / 24 - (j < 20 ? bounce : 0);
+        if (y > clip) continue;
+        int h = height * (j + 1) / 24 - height * j / 24;
+        for (int i = 0; i < 32; i++) {
+            if (!coat[j][i] || (walk && j == 23 && (i == 4 || i == 16))) continue;
+            int u = flip ? 31 - i : i, left = width * u / 32;
+            box(x - width / 2 + left, y, width * (u + 1) / 32 - left, h, fur[coat[j][i] - 1]);
+        }
+    }
+    int top = feet - height / 5 - bounce;
+    if (age > 0 && top <= clip) {
+        int u = x + (flip ? 1 : -1) * width / 6;
+        box(u - 6, top, 13, 3, age == 1 ? 0xff6e6b : age == 2 ? 0x75dfff : 0xffcb54);
+        if (top + 3 <= clip) box(u, top + 2, 3, 3, 0xfff6db);
     }
 }

@@ -10,9 +10,10 @@
 #include "radio.h"
 #include "ui.h"
 #include "office.h"
+#include "bulletin.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.16"
+#define FW "field04-ai 1.17"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -161,6 +162,39 @@ static void apply(JsonDocument &j) {
     if (j["seats"].is<JsonArray>() && !seating(s, j["seats"].as<JsonArrayConst>()))
         memset(s.seats, 0, sizeof s.seats);  // Ignore an incomplete or stale split as a unit.
     s.work = s.browse && j["wins"].as<JsonArrayConst>().size() == AI_COUNT;
+    s.plus = s.work && j["styles"].as<JsonArrayConst>().size() == AI_COUNT;
+    s.due = constrain((int)(j["due"] | 0), 0, 262144);
+    s.season = constrain((int)(j["season"] | 0), 0, 3);
+    s.weather = constrain((int)(j["weather"] | 0), 0, 4);
+    for (int i = 0; i < AI_COUNT; i++) s.styles[i] = constrain((int)(j["styles"][i] | 0), 0, 6);
+    JsonVariantConst gh = j["gh"];
+    build_t &build = s.build;
+    build.status = constrain((int)(gh["s"] | 0), 0, (int)GH_EMPTY);
+    build.key = gh["key"] | 0;
+    build.number = gh["n"] | 0;
+    build.done = gh["done"] | 0;
+    build.total = gh["total"] | 0;
+    str(build.repo, gh["repo"]);
+    str(build.branch, gh["branch"]);
+    str(build.sha, gh["sha"]);
+    str(build.flow, gh["flow"]);
+    str(build.job, gh["job"]);
+    // An open list reserves the bytes normally used for the paper.
+    if (j["paper"].is<JsonArray>() || !s.plus)
+        for (int day = 0; day < 2; day++) {
+            JsonVariantConst row = j["paper"][day];
+            paper_t &paper = s.paper[day];
+            str(paper.date, row["date"]);
+            paper.pranks = row["jokes"] | 0;
+            for (int i = 0; i < AI_COUNT; i++) {
+                paper.wins[i] = row["wins"][i] | 0;
+                paper.awards[i] = row["aw"][i] | 0;
+            }
+            for (int i = 0; i < 2; i++) {
+                str(paper.project[i], row["top"][i][0]);
+                paper.turns[i] = row["top"][i][1] | 0;
+            }
+        }
     s.unread = constrain((int)(j["unread"] | 0), 0, 64);
     for (int i = 0; i < AI_COUNT; i++) s.wins[i] = j["wins"][i] | 0;
     memset(s.tasks, 0, sizeof s.tasks);
@@ -171,6 +205,7 @@ static void apply(JsonDocument &j) {
         if (provider != (item["a"] | -1) || s.ai[provider].off) continue;
         task_t &task = s.tasks[i];
         task.key = item["key"] | 0;
+        task.op = constrain((int)(item["op"] | 0), 0, (int)OP_FAILED);
         str(task.project, item["p"]); str(task.title, item["t"]); str(task.elapsed, item["g"]);
     }
     JsonVariantConst view = j["view"];
@@ -186,6 +221,7 @@ static void apply(JsonDocument &j) {
         if (v.count >= THREAD_ROWS) break;
         thread_row_t &row = v.rows[v.count++];
         row.key = r["key"] | 0;
+        row.reason = constrain((int)(r["reason"] | 0), 0, (int)DUE_LIMIT);
         row.agent = constrain((int)(r["a"] | 0), 0, AI_COUNT - 1);
         row.unread = (r["new"] | 0) == 1;
         row.exact = (r["exact"] | 0) == 1;
@@ -218,7 +254,7 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         return;
     }
     if (j["shot"] | false) wantShot = true;
-    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, radio ? OFFICE_PAGE : AWARDS_PAGE);
+    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, radio ? OFFICE_PAGE : DAILY_PAGE);
     // USB screen checks use the same handler as a tap. -1 returns to the source page.
     if (!radio && j["officeDesk"].is<int>()) {
         int who = j["officeDesk"];
@@ -232,6 +268,8 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         if (!strcmp(play, "story")) wantPlay = 3;
         if (!strcmp(play, "cast")) wantPlay = 4;
         if (!strcmp(play, "visit")) wantPlay = 5;
+        if (!strcmp(play, "motion1")) wantPlay = -1;
+        if (!strcmp(play, "motion2")) wantPlay = -2;
         if (!strcmp(play, "life")) wantPlay = 6;
     }
     if (!radio && j["officeScene"].is<int>()) {
@@ -338,7 +376,8 @@ void loop() {
     if (wantPlay) {
         int action = wantPlay;
         wantPlay = 0;
-        if (action >= 6) office_life(action - 6);
+        if (action < 0) bulletin_motion_preview(-action - 1);
+        else if (action >= 6) office_life(action - 6);
         else if (action == 5) office_invite();
         else if (action == 4) office_guests();
         else if (action == 3) office_story();

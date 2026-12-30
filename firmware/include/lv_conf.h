@@ -1,11 +1,11 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
-#define LV_COLOR_DEPTH 16
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 #ifdef ESP_PLATFORM
 // LVGL creates hundreds of small widget/style objects. Keep them together in
 // PSRAM so the USB task and BLE still have contiguous internal RAM at startup.
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
-#define LV_MEM_SIZE (768 * 1024)
+#define LV_MEM_SIZE (1024 * 1024)
 #define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
 #define LV_MEM_POOL_ALLOC(bytes) heap_caps_malloc((bytes), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #else

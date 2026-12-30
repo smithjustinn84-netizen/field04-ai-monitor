@@ -63,6 +63,8 @@ import bleak, libusb_package, psutil, serial, usb.core
 from Crypto.Cipher import AES
 ZoneInfo("America/New_York")
 assert libusb_package.get_libusb1_backend() is not None, "USB library did not load"
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
 spec = importlib.util.spec_from_file_location("bridge", sys.argv[1])
 b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
 b.Mac().controls(); b.find_port()
@@ -121,7 +123,7 @@ def login_path():
 shell_path = login_path()
 if f"{home}/.local/bin" in (d.rstrip("/") for d in shell_path):
     open(on_path, "w").close()   # so "field04" works by name in Terminal
-found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(shell_path)) for t in ("claude", "codex", "agy", "node")) if p]
+found = [os.path.dirname(p) for p in (shutil.which(t, path=":".join(shell_path)) for t in ("claude", "codex", "agy", "node", "gh")) if p]
 std = [f"{home}/.local/bin", f"{home}/.claude/local", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
 path = ":".join(dict.fromkeys(found + std))
 with open(out, "wb") as f:
@@ -131,6 +133,7 @@ with open(out, "wb") as f:
                    "StandardOutPath": log, "StandardErrorPath": log}, f)
 
 os.environ["PATH"] = path   # look for the agents the way the bridge will
+sys.path.insert(0, os.path.dirname(bridge))
 spec = importlib.util.spec_from_file_location("bridge", bridge)
 b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)
 missing = []
@@ -167,7 +170,7 @@ main() {
   say "FIELD-04 installer"; say ""
   [ "$(uname -s)" = Darwin ] || fail "this only works on a Mac."
   [ "$(id -u)" != 0 ] || fail "run it as yourself, without sudo."
-  for f in "$SRC/field04_bridge.py" "$SRC/config.json" "$SRC/requirements.txt" "$SRC/field04" "$HERE/Uninstall FIELD-04.command"; do
+  for f in "$SRC/field04_bridge.py" "$SRC/field04_office.py" "$SRC/config.json" "$SRC/requirements.txt" "$SRC/field04" "$HERE/Uninstall FIELD-04.command"; do
     cat "$f" >/dev/null 2>&1 || fail "couldn't read \"$(basename "$f")\"." \
       "Keep everything in the FIELD-04 Installer folder together. If macOS asked whether Terminal may" \
       "use this folder, allow it, or move the folder to your home folder and try again."
@@ -196,6 +199,7 @@ main() {
   mkdir "$STAGE/app"
   # cat, not cp, so the copies don't carry the "came from another computer" mark
   cat "$SRC/field04_bridge.py" >"$STAGE/app/field04_bridge.py"
+  cat "$SRC/field04_office.py" >"$STAGE/app/field04_office.py"
   /usr/bin/ditto "$SRC/$STATUS" "$STAGE/app/$STATUS" &&
     /usr/bin/codesign --verify --strict "$STAGE/app/$STATUS" ||
     fail "the Claude desktop status helper is missing or damaged."
@@ -227,11 +231,13 @@ main() {
   trap '' INT TERM HUP
   [ -f "$PLIST" ] && cat "$PLIST" >"$STAGE/old.plist"
   [ -f "$DEST/field04_bridge.py" ] && cat "$DEST/field04_bridge.py" >"$STAGE/old_bridge.py"
+  [ -f "$DEST/field04_office.py" ] && cat "$DEST/field04_office.py" >"$STAGE/old_office.py"
   [ -f "$DEST/field04-board.bin" ] && mv "$DEST/field04-board.bin" "$STAGE/old_board.bin"
   KEPT=""; [ -f "$DEST/config.json" ] && KEPT=1
   LOG_START=$(cat "$LOG" 2>/dev/null | wc -c); LOG_START=$((LOG_START))
   RESULT=silent
   if stop_job && mv "$STAGE/app/field04_bridge.py" "$DEST/field04_bridge.py" &&
+     mv "$STAGE/app/field04_office.py" "$DEST/field04_office.py" &&
      { [ ! -d "$DEST/$STATUS" ] || mv "$DEST/$STATUS" "$STAGE/old_status"; } &&
      mv "$STAGE/app/$STATUS" "$DEST/$STATUS" &&
      { [ ! -f "$STAGE/app/field04-board.bin" ] || mv "$STAGE/app/field04-board.bin" "$DEST/field04-board.bin"; } &&
@@ -243,7 +249,8 @@ main() {
     stop_job
     [ -d "$STAGE/app/$STATUS" ] || mv "$DEST/$STATUS" "$STAGE/app/$STATUS"
     [ ! -d "$STAGE/old_status" ] || mv "$STAGE/old_status" "$DEST/$STATUS"
-    rm -f "$DEST/field04-board.bin"
+    rm -f "$DEST/field04-board.bin" "$DEST/field04_office.py"
+    [ ! -f "$STAGE/old_office.py" ] || mv "$STAGE/old_office.py" "$DEST/field04_office.py"
     [ -f "$STAGE/old_board.bin" ] && mv "$STAGE/old_board.bin" "$DEST/field04-board.bin"
     if [ -f "$STAGE/old.plist" ] && [ -f "$STAGE/old_bridge.py" ]; then
       cat "$STAGE/old_bridge.py" >"$DEST/field04_bridge.py"; cat "$STAGE/old.plist" >"$PLIST"; start_job

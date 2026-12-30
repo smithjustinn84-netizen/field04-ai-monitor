@@ -51,10 +51,15 @@ def encode(paths, output):
                    loop=0, optimize=False)
 
 
-def render(sim, output, reel=False, duets=False, flybys=False):
+def render(sim, output, reel=False, duets=False, flybys=False, tools=False):
     output = Path(output)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        if tools:
+            env = {**os.environ, "FIELD04_BULLETIN": "1", "FIELD04_TOOLS": "1"}
+            subprocess.run([str(Path(sim).resolve())], env=env, cwd=tmp, check=True)
+            encode([folder / "work-tools.rgb565", folder / "work-alerts.rgb565"], output)
+            return
         if flybys:
             mode = "FIELD04_FLYBYS"
         else:
@@ -84,4 +89,5 @@ if __name__ == "__main__":
     mode.add_argument("--reel", action="store_true")
     mode.add_argument("--duets", action="store_true")
     mode.add_argument("--flybys", action="store_true")
+    mode.add_argument("--tools", action="store_true", help="Show all six work cues in the office")
     render(**vars(parser.parse_args()))

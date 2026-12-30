@@ -25,7 +25,7 @@ switch ($Do) {
     Remove-Item "$env:USERPROFILE\.local\bin\field04.cmd" -ErrorAction SilentlyContinue
     if (Test-Path "$Dest\.field04-install") {
       Get-ChildItem $Dest -Force -Directory | Where-Object { $_.Name -like 'runtime-*' -or $_.Name -like '.stage-*' -or $_.Name -eq '__pycache__' } | Remove-Item -Recurse -Force
-      'field04_bridge.py', 'field04_pc.py', 'field04-board.bin', '.board-update.json', '.office.json', 'config.json', 'bridge.log', 'field04.ps1', '.field04-install' |
+      'field04_bridge.py', 'field04_office.py', 'field04_pc.py', 'field04-board.bin', '.board-update.json', '.office.json', 'config.json', 'bridge.log', 'field04.ps1', '.field04-install' |
         ForEach-Object { Remove-Item -Force "$Dest\$_" -ErrorAction SilentlyContinue }
       if (Get-ChildItem -Force $Dest) { "Left in place, because it holds other files: $Dest" } else { Remove-Item $Dest }
     }

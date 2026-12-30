@@ -81,11 +81,7 @@ static void cat_scene(int t) {
            : curl < 10 ? 0
            : curl < 15 ? 1
                        : 0);
-    for (int j = 0; j < 24; j++)
-        for (int i = 0; i < 32; i++) {
-            int yy = y - 48 + 2 * j;
-            if (coat[j][i] && yy <= 174) paint(x - 32 + 2 * i, yy, 2, 2, fur[coat[j][i] - 1]);
-        }
+    resident_tile(paint, x, y, office_cat_age(), false, false, 0, 174);
     if (t >= 33 && t < 57) {
         int q = step(t, 33, 5, 0, 100) - step(t, 53, 4, 0, 100);
         int u = lerp(176, 187 + wave((t - 33) * 2), q, 100);

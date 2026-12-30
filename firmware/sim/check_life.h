@@ -528,6 +528,14 @@ static void soak_life(void) {
     int days = 7, events = 0, pets = 0, rare = 0, pranks = 0, streaks = 0, shields = 0, peace = 0;
     int before = 0, observed[3] = {0};
     for (int day = 0; day < days; day++) {
+        if (getenv("FIELD04_PLUS")) {
+            s.plus = true;
+            s.weather = day % 5;
+            s.season = day % 4;
+            s.build.status = day % 2 ? GH_PASS : GH_RUNNING;
+            s.due = day % 3;
+            for (int j = 0; j < AI_COUNT; j++) s.tasks[j].op = OP_READ + (day + j) % 4;
+        }
         strcpy(s.date, dates[day]);
         if (day) {
             ui_show(0);

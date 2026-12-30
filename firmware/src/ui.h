@@ -21,12 +21,29 @@ static inline int context_percent(const ai_t *agent) {
     return (int)(((int64_t)agent->ctx_k * 100 + agent->win_k / 2) / agent->win_k);
 }
 typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; int key; } ses_t;
-typedef struct { int key; char project[32], title[48], elapsed[10]; } task_t;
+enum { OP_NONE, OP_READ, OP_WRITE, OP_TEST, OP_SEARCH, OP_ASK, OP_FAILED };
+enum { GH_OFF, GH_CHECK, GH_RUNNING, GH_PASS, GH_FAIL, GH_STOP, GH_OFFLINE, GH_EMPTY };
+typedef struct {
+    int key;
+    char project[32], title[48], elapsed[10];
+    int op;
+} task_t;
+typedef struct {
+    int status, key, number, done, total;
+    char repo[35], branch[23], flow[45], job[41], sha[8];
+} build_t;
+typedef struct {
+    char date[11], project[2][29];
+    int wins[AI_COUNT], awards[AI_COUNT], turns[2], pranks;
+} paper_t;
+enum { DUE_NONE, DUE_ASK, DUE_FAIL, DUE_BUILD, DUE_QUIET, DUE_LIMIT };
+enum { REVIEW_LIST = AI_COUNT + 1 };
 typedef struct {
     int mood;
     char project[65], title[129], source[32], age[10];
     int key, agent;
     bool exact, unread;
+    int reason;
 } thread_row_t;
 typedef struct {
     int agent, tab, page, token, active, recent, projects, count;
@@ -57,6 +74,10 @@ typedef struct {
     task_t tasks[AI_COUNT];
     int wins[AI_COUNT], unread;
     bool work;
+    bool plus;
+    int styles[AI_COUNT], season, weather, due;
+    build_t build;
+    paper_t paper[2];
 } state_t;
 void ui_init(void (*send_line)(const char *json));
 void ui_set_sleep_cb(void (*cb)(void));
@@ -66,12 +87,18 @@ void ui_toast(const char *msg, bool ok);
 void ui_show(int page);
 bool ui_inspect(int agent);           // tap on this avatar, or -1 to return
 void ui_open_task(int key);
+void ui_open_build(int key);
+void ui_prank_landed(void);
 void ui_inbox(void);
 void ui_awards(void);
 #define OFFICE_PAGE 4
 #define INBOX_PAGE 5
 #define FORECAST_PAGE 6
 #define AWARDS_PAGE 7
+#define ATTENTION_PAGE 8
+#define BUILD_PAGE 9
+#define STYLE_PAGE 10
+#define DAILY_PAGE 11
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c

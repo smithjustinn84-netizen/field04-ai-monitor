@@ -219,6 +219,32 @@ Ordinarily a quiet task becomes idle after 15 minutes and falls asleep after six
 
 The office requires board firmware 1.8 or later. Update the bridge too so finished and idle chats get their correct labels.
 
+### Review, Build, Desks and Daily
+
+Firmware **1.17** and the matching bridge add four tabs. Tap **Review** in the dashboard header, or tap **Review** or **Daily** in the upper right of the office.
+
+**Live work.** The crew turns pages, types, runs tests or uses a magnifying glass when the bridge recognizes the corresponding tool. Each cue fades after 25 seconds. Other tools keep the normal working animation. A recorded question raises a hand. An explicitly failed turn gets a smoking terminal for one minute. A cancellation or a quiet stretch never counts as a failure. To see all six, tap **Desks → Try motions → Next**. The examples leave your tasks and totals alone.
+
+**Review** collects questions, confirmed failures from the last 24 hours, a broken GitHub build, working threads silent for at least five minutes and usage limits at 90% or projected to fill before reset. It checks beyond the seven rows on Sessions. Tap a row to open the thread or its app, the failed build, or the usage forecast.
+
+**Build** follows the newest GitHub Actions run on one branch. The little server at the top left shows job progress, turns green on success and flashes red on failure. Tap a red server to open the failed job on your computer, or the run if job details are unavailable. Other colors open the details page.
+
+This project's source checkout watches its own public `main` branch. Installer copies start with monitoring off. To watch a different project, sign in to the GitHub CLI (`gh`) on the bridge computer and add `"github": {"repo": "owner/repository", "branch": "main"}` to `config.json`. Use `"github": false` to disable it. The bridge reads run and job status every 15 seconds during a run and every minute otherwise. Credentials stay with `gh`. The board can open the current result but cannot start or retry a workflow.
+
+**Desks** lets you cycle each agent's furniture. Auto shows the latest unlock. The lamp, arcade, bookshelf, orrery and royal desk unlock at 1, 5, 20, 50 and 100 completed turns. The visiting kitten grows at 5, 25 and 100 combined turns. The skyline uses local time and Northern Hemisphere seasons. Weather is decorative and uses no location services. Set `"weather"` to `"clear"`, `"rain"`, `"snow"`, `"petals"` or `"leaves"` to override it.
+
+**Daily** prints today's and yesterday's completed turns, leading projects, awards and pranks. Project names come from chats still available locally. The evening edition appears once between 6 and 10 pm after three minutes without a touch when there is news and the office is quiet. It returns to the office after 20 seconds. On upgrade, the paper can recover finishes still in your inbox. Prank totals start with this version.
+
+The animation below uses the firmware simulator. The four screens come from a FIELD-04 running 1.17. All use fictional tasks and builds.
+
+![The six work animations, a passing kitten and the server display](preview/office-tools.gif)
+
+| Needs attention | GitHub Actions |
+| --- | --- |
+| ![Question, failed turn, failed job and quiet task](preview/review.png) | ![The server tracks a deployment in progress](preview/build-progress.png) |
+| **Desk workshop** | **The Office Daily** |
+| ![Individual furniture choices and the cat's growth](preview/desk-workshop.png) | ![The evening edition with leading projects and awards](preview/daily.png) |
+
 ### Alerts
 
 A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to [jump to the thread](#jump-to-a-thread) where supported, or tap **OK** to close it. A "Finished" banner goes away after 15 seconds. A question banner can stay for up to 30 minutes. Dismissing it keeps the question on the agent and session until answered.
@@ -316,7 +342,7 @@ bash ~/Library/Application\ Support/FIELD-04/Uninstall\ FIELD-04.command
 
 ## Privacy
 
-The bridge keeps a private `.office.json` file beside `config.json` with lifetime counts and a bounded list of completion times, read flags, agent numbers, event numbers and hashed chat references. It looks up project names and titles in the current local records when you open the Inbox. No message text, titles, paths or raw thread IDs are saved in that file. If a chat disappears, its entry can still be marked read. Stop the bridge and delete just `.office.json` to reset the inbox and awards together.
+The private `.office.json` beside `config.json` holds lifetime counts, desk choices and a bounded inbox of completion times, read flags, agent numbers, event numbers and hashed chat references. It keeps two calendar days of totals, awards, prank counts and up to 256 hashed chat references per day for the paper. The bridge looks up titles and projects in local records. No message text, titles, paths or raw thread IDs are saved in that file. If a chat disappears, its entry can still be marked read. Stop the bridge and delete just `.office.json` to reset the inbox, awards, desks and paper together.
 
 The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB or, if you turn it on, encrypted over Bluetooth. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
 
@@ -324,14 +350,16 @@ Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app
 
 ## Work on it
 
+- `field04_office.py` handles tool cues, the daily editions, seasonal scenery and the optional GitHub Actions monitor. Keep it next to `field04_bridge.py`.
 - `field04_pc.py`: the Linux and Windows versions of the controls. `installer/build-pc.sh OUT` packages both systems' installers.
 - `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `macos/build-status.sh` builds the optional Mac helper beside the bridge using Apple command line tools. Run `open -ng "./FIELD-04 Status.app" --args --request` once to request permission for a source checkout. The Mac installer build includes this helper automatically.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests concurrent agent activity, alerts, night dimming, Bluetooth and updates with a stand-in board. Run `pio run` in `firmware/` once first.
 - Run `firmware/sim/preview.sh OUT` after building the firmware to render each page and test touches, all six throw directions, scheduling, grudge expiry, alerts, seat handoffs and frame cleanup.
-- Run `FIELD04_SOAK=1 firmware/sim/preview.sh OUT` to simulate 14 office hours over seven dates with two restarts. It saves the album at the end of each day.
+- Run `FIELD04_SOAK=1 firmware/sim/preview.sh OUT` to simulate 14 office hours over seven dates with two restarts. Set `FIELD04_PLUS=1` too to exercise the live desk animations, server and seasonal weather. It saves the album at the end of each day.
 - With Pillow installed, run `python3 firmware/sim/life_gallery.py OUT/sim OUT/life` to make an offline `index.html`, two highlights and a GIF for each of the 67 scenes. Allow about 5 GB of temporary space. To record a smaller raw sample, run `(cd OUT && FIELD04_LIFE=48 FIELD04_LAST=57 ./sim)` for the ten rare events.
+- With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office-tools.gif --tools` records all six work cues with sample data.
 - With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for the original crew's pranks and a reproducible revenge sequence.
 - Run `python3 firmware/sim/office_gif.py OUT/sim OUT/duets --duets` for eight guest pranks, three crew replies, the clock preview and a delayed payback. Use `FIELD04_DUETS=1 firmware/sim/preview.sh OUT` for the same clips as raw RGB565LE streams. Allow about 1.8 GB of temporary space for the raw recordings.
 - Run `python3 firmware/sim/office_gif.py OUT/sim OUT/flybys --flybys` for all eight flying guests and a returning guest who gets a paper plane back. The simulator uses three occupied desks and synthetic readings. Allow about 1.4 GB of temporary space.

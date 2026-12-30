@@ -481,7 +481,8 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
             life_sketch();
             break;
         }
-        bool sip = sipping();
+        bool sip = sipping() && !work_op(FOX);
+        if (!gallery->page && !life.panel) work_poses();
         int k = (frame + 29) % 107;
         if (sip) act(FOX, k >= 6 && k < 16 ? POSE_BLISS : POSE_PEEK, 1, k, 0, 0);
         cast();
@@ -490,6 +491,7 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
             hand(FOX, 87, 150, 119 - reach + 11, 159 - reach / 2, 3);
             coffee_cup(119 - reach, 159 - reach / 2, frame % 15);
         }
+        if (!gallery->page && !life.panel) work_props();
         break;
     }
     case PLANE:
@@ -513,7 +515,7 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
     if (p.payback && beat < 8) emote(p.from, PORTRAIT, beat);
     if (gallery->cue.kind) preview_scene(gallery, half);
     else if (gallery->page) guest_window(gallery->page, frame);
-    if (!gallery->page) life_after();
+    if (!gallery->page && !work_previewing()) life_after();
     album_draw();
     stage_present();
 }

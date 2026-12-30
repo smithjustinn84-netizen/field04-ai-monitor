@@ -11,7 +11,7 @@ main() {
   rm -f "${UNIT:?}"; systemctl --user daemon-reload
   [ "$(readlink "$HOME/.local/bin/field04")" = "$DEST/field04" ] && rm -f "${HOME:?}/.local/bin/field04"
   rm -rf "${DEST:?}"/runtime-* "${DEST:?}"/.stage.* "${DEST:?}/__pycache__"
-  for f in field04_bridge.py field04_pc.py field04-board.bin .board-update.json .office.json config.json bridge.log field04 uninstall .field04-install; do
+  for f in field04_bridge.py field04_office.py field04_pc.py field04-board.bin .board-update.json .office.json config.json bridge.log field04 uninstall .field04-install; do
     rm -f "${DEST:?}/${f:?}"
   done
   rmdir "$DEST" 2>/dev/null || echo "Left in place, because it holds other files: $DEST"

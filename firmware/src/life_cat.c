@@ -19,14 +19,7 @@ static void resident(int x, int feet, int dir, int t, bool walk, bool sleeping) 
     int head = walk ? (stride % 3 == 0) : t % 14 == 8;
     kitten(head, sleeping, blink, wave(t / 2) / 3);
     if (walk) walk_paws(stride);
-    for (int j = 0; j < 24; j++)
-        for (int i = 0; i < 32; i++) {
-            if (!coat[j][i] || (walk && j == 23 && (i == 4 || i == 16))) continue;
-            int u = dir < 0 ? i : 31 - i;
-            int y = feet - 48 + 2 * j;
-            if (walk && j < 20) y -= stride % 3 == 1 ? 2 : 0;
-            paint(x - 32 + u * 2, y, 2, 2, fur[coat[j][i] - 1]);
-        }
+    resident_tile(paint, x, feet, office_cat_age(), dir >= 0, walk, walk && stride % 3 == 1 ? 2 : 0, 179);
     if (feet < 197) life_cat_hit(x, feet - 17);
 }
 static void chair(int x, int k) {
