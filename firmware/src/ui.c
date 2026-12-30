@@ -2,6 +2,7 @@
 #include "widgets.h"
 #include "report.h"
 #include "office.h"
+#include "life.h"
 #include <stdio.h>
 #include <string.h>
 static const char *APP[AI_COUNT] = {"Claude", "ChatGPT", "Antigravity"};
@@ -838,6 +839,8 @@ void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
     if (!on) { close_report(false); close_desk(false); office_close(); show(al.box, false); }
+    if (!on && office_ready)
+        life_offline();
     else lv_display_trigger_activity(lv_display_get_default());
     set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
@@ -849,6 +852,7 @@ void ui_link(bool on) {
 void ui_update(const state_t *s) {
     char b[96];
     S = *s; have = true; ui_link(true);
+    if (office_ready) life_observe(s);
     set(l_time, s->time); set(l_date, s->date);
     set(lv_obj_get_child(tabs[2], 0), host("Mac", "PC")); set(lv_obj_get_child(b_lock, 0), host("Lock Mac", "Lock PC"));
     set(ai_empty, host("No AI agents found on this Mac\nInstall Claude, Codex or Antigravity and it appears here",

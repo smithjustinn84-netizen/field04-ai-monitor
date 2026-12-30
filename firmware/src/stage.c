@@ -3,6 +3,7 @@
 // a 16-pixel span. Two masks cover both the old and new silhouettes.
 #include "sketch.h"
 #include "rewards.h"
+#include "life.h"
 #include <string.h>
 
 static uint16_t *background, *scratch, *pixels;
@@ -46,7 +47,7 @@ void stage_reset(int light, int off, int guests, bool dim, const int levels[AI_C
             for (int x = 0; x < ROOM_W; x++) {
                 if (y < 44 && x >= 162 && x < 238) continue;
                 uint16_t *c = &background[y * ROOM_W + x];
-                *c = ((*c & 0xf7de) >> 1) + 0x0003;
+                *c = life.now.id == BLACKOUT ? ((*c & 0xe79c) >> 2) + 0x0002 : ((*c & 0xf7de) >> 1) + 0x0003;
             }
     }
     memcpy(scratch, background, STAGE_PIXELS * sizeof *scratch);
@@ -167,6 +168,22 @@ static void prepare_actor(int i) {
     for (int j = 0; j < AV_H; j++) {
         uint32_t row[AV_W];
         const uint32_t *src = actor_row(tile, a, j, row);
+        if (life.now.id == BLACKOUT && life_dim()) {
+            // Leave the jellyfish luminous. The other two silhouettes
+            // pick up just the candle or the visor's mint reflection.
+            for (int k = 0; k < AV_W; k++) {
+                unsigned c = src[k];
+                if (c == UINT32_MAX || i == JELLY)
+                    row[k] = c;
+                else if (i == BOT && j >= 8 && j <= 15 && ((c >> 8) & 255) > 174 && k > 6 && k < 22)
+                    row[k] = MINT;
+                else if (i == FOX && life.now.t >= 20 && k >= 14)
+                    row[k] = ((c & 0xfefefe) >> 1) + 0x371104;
+                else
+                    row[k] = ((c & 0xfcfcfc) >> 2) + 0x040520;
+            }
+            src = row;
+        }
         size_t len = sizeof row;
         if (!moved && !memcmp(src, old->tile.data[j], len)) continue;
         if (!moved) {
@@ -237,26 +254,32 @@ void cast(void) {
         return;
     }
     stage_begin();
+    const int pots[] = {19, 147, 285}, cups[] = {91, 235, 352};
+    int lifted = life.now.id == CAT_CUP && life.now.t >= 20 && life.now.t < 45 ? life.now.a : -1;
+    if (lifted >= 0) erase(cups[lifted], 149, ICON_SIZE, ICON_SIZE);
     for (int i = 0; i < AI_COUNT; i++)
         if (!(show.absent & SEAT(i))) prepare_actor(i);
     if (!party) sky_draw(sky, light_level, ambient_tick);
-    atmosphere();
+    if (!life_dim()) atmosphere();
+    life_scenery(sky, ambient_tick);
     if (show.gag.kind == RAVE) disco_lights();
     // Actor pixels are retained. Only temporary props go on the list
     // of spans that will be restored at the next frame.
     marks = before;
-    for (int i = 0; i < AI_COUNT; i++)
+    for (int n = 0; n < AI_COUNT; n++) {
+        int i = life.now.id == DOT ? (n + 1) % AI_COUNT : n;
         if (!(show.absent & SEAT(i))) stamp_actor(i);
+    }
     if (!party) {
-        const int pots[] = {19, 147, 285}, cups[] = {91, 235, 352};
         for (int i = 0; i < AI_COUNT; i++) {
             if (rewards[i] > REWARD_PLANT) desk_item(i, REWARD_PLANT, pots[i], 148);
-            if (rewards[i] > REWARD_BRONZE) desk_item(i, rewards[i] - 1, cups[i], 149);
+            if (i != lifted && rewards[i] > REWARD_BRONZE) desk_item(i, rewards[i] - 1, cups[i], 149);
         }
     }
     marks = touched;
     if (show.gag.rider) draw_pilot();
 }
+int stage_prize(int who) { return rewards[who] > REWARD_BRONZE ? rewards[who] - 1 : REWARD_BRONZE; }
 
 void stage_present(void) {
     // Coalesce into at most 20 invalidations. LVGL copies every invalidated

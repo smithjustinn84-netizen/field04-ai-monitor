@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Office Life · FIELD-04</title>
+<style>
+:root{color-scheme:dark;--ink:#fff0d9;--dim:#b4afcb;--aqua:#8bf5d5;--gold:#ffcd67;--bg:#191629;--line:#403853}
+*{box-sizing:border-box}
+body{margin:0;background:#100f1f;color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:1280px;margin:auto;padding:clamp(14px,3vw,32px)}
+header,footer,.controls,nav{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+header,footer{justify-content:space-between}
+h1,h2,p{margin:0}h1{letter-spacing:-.04em;font-size:clamp(30px,4vw,44px)}h2{font-size:22px;line-height:1.2}
+small,#count{font:600 13px ui-monospace,monospace;color:var(--aqua);letter-spacing:.1em}
+p,footer{color:var(--dim);font-size:14px}
+nav{margin:22px 0}
+button,a{cursor:pointer;color:inherit;background:var(--bg);border:1px solid var(--line);font:600 14px system-ui;
+ padding:10px 13px;border-radius:7px;text-decoration:none}
+button:hover,a:hover{border-color:var(--aqua)}
+:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+button[aria-pressed=true]{background:var(--aqua);color:#0c2828;border-color:var(--aqua)}
+.layout{display:grid;grid-template-columns:minmax(0,800px) minmax(315px,1fr);gap:22px;align-items:start}
+img{display:block;width:100%;height:auto;image-rendering:pixelated;background:var(--bg)}
+#stage{aspect-ratio:5/3;box-shadow:0 0 0 1px var(--line);border-radius:5px}
+.controls{margin-top:16px}.caption{flex:1;min-width:200px}
+ol{margin:0;list-style:none;display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:0}
+li button{width:100%;text-align:left;padding:3px;overflow:hidden}
+li img{border-radius:4px}li span{display:block;padding:5px;font-size:13px;white-space:nowrap}
+li button[aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#291f1f}
+footer{padding-top:17px;margin-top:22px;border-top:1px solid var(--line)}
+@media(max-width:930px){.layout{display:block}ol{margin-top:20px;grid-template-columns:repeat(auto-fit,minmax(149px,1fr))}
+ nav{gap:5px}nav button{padding:9px;font-size:13px}header p{display:none}.caption{min-width:100%}}
+@media(max-width:337px){ol{grid-template-columns:1fr}.controls button{padding:9px}}
+</style>
+<main>
+<header><div><small>FIELD-04 &nbsp; / &nbsp; 1.16</small><h1>Office Life</h1></div>
+<p>800 × 480 &nbsp; · &nbsp; LVGL simulator &nbsp; · &nbsp; Sample readings</p></header>
+<nav aria-label="Chapters" id="tabs"></nav>
+<div class="layout">
+<section>
+<img id="stage" width="800" height="480" alt="Animated office preview">
+<div class="controls">
+<div class="caption" aria-live="polite"><small id="count"></small><h2 id="name"></h2></div>
+<button id="prev">← Back</button><button id="replay">Replay</button><button id="next">Next →</button>
+</div>
+</section>
+<ol id="strip" aria-label="Choose a scene"></ol>
+</div>
+<footer><p>Use ← and → to browse. On the ESP, open Office → Life → Scenes. Previews leave bonds and scores alone.</p>
+<a id="download">Save GIF ↓</a></footer>
+</main>
+<script>
+const [chapters, scenes] = /*OFFICE_DATA*/;
+const el = id => document.getElementById(id);
+const order = chapters.flatMap(c => c.ids);
+let current = 2, section = -1, src;
+function button(parent, name, click, still) {
+  const btn = document.createElement('button');
+  if(still){
+    const thumb = new Image();
+    thumb.alt = '';
+    thumb.src = 'data:image/png;base64,' + still;
+    btn.append(thumb);
+  }
+  const label = document.createElement('span');
+  label.textContent = name;
+  btn.append(label);
+  btn.onclick = click;
+  parent.append(btn);
+  return btn;
+}
+const tabs = chapters.map(c => button(el('tabs'), c.name, () => play(c.ids[0])));
+function play(id){
+  current = id;
+  const scene = scenes[id], chapter = chapters.findIndex(c => c.ids.includes(id));
+  if(section !== chapter){
+    section = chapter;
+    tabs.forEach((t,i) => t.setAttribute('aria-pressed',String(i === chapter)));
+    el('strip').replaceChildren();
+    for(const key of chapters[chapter].ids){
+      const li = document.createElement('li'), clip = scenes[key];
+      button(li, clip.name, () => play(key), clip.still).id = 'scene'+key;
+      el('strip').append(li);
+    }
+  }
+  for(const key of chapters[chapter].ids) el('scene'+key).setAttribute('aria-pressed',String(key===id));
+  if(src) URL.revokeObjectURL(src);
+  const bytes = Uint8Array.from(atob(scene.gif), c => c.charCodeAt(0));
+  src = URL.createObjectURL(new Blob([bytes], {type:'image/gif'}));
+  el('stage').src = src;
+  el('stage').alt = scene.name + ' · ' + chapters[chapter].name;
+  el('download').href = src;
+  el('download').download = 'office-'+id+'.gif';
+  el('count').textContent = String(order.indexOf(id)+1).padStart(2,'0')+' / '+order.length+'   ·   '+(scene.beats*.11).toFixed(1)+' s';
+  el('name').textContent = scene.name;
+}
+function step(n){ play(order[(order.indexOf(current)+order.length+n)%order.length]); }
+el('prev').onclick = () => step(-1);
+el('next').onclick = () => step(1);
+el('replay').onclick = () => play(current);
+document.addEventListener('keydown',e=>{
+  if(e.altKey || e.ctrlKey || e.metaKey) return;
+  if(e.key==='ArrowLeft' || e.key==='ArrowRight'){
+    e.preventDefault();
+    step(e.key==='ArrowRight'?1:-1);
+  }
+});
+play(current);
+</script>
+</html>

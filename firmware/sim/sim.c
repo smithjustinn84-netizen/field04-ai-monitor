@@ -67,6 +67,7 @@ static void motion(state_t s) {
 #include "check_duets.h"
 #include "check_flybys.h"
 #include "check_work.h"
+#include "check_life.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -86,6 +87,8 @@ static void office_demo(state_t s) {
     ui_update(&s);
     tap(503,20,"");
     assert(office_visible());
+    if (getenv("FIELD04_LIFE")) {record_life();return;}
+    if (getenv("FIELD04_SOAK")) {soak_life();return;}
     save("office-day.raw");
     strcpy(s.time,"18:20"); ui_update(&s); save("office-dusk.raw");
     strcpy(s.time,"21:12"); ui_update(&s); save("office-night.raw");
@@ -177,6 +180,11 @@ static void office_demo(state_t s) {
     check_flight_reel();
     check_flight_matrix();
     check_flight_controls();
+    check_scrapbook();
+    check_life_schedule();
+    check_life_work();
+    check_life_touches();
+    check_life_frames();
     lv_indev_delete(in);
 }
 static void check_room_coverage(void) {
@@ -215,7 +223,7 @@ int main(void) {
     for (int i = 0; i < 120; i++) { ms += 1000; s.cpu = 8 + (i * 7 % 23) + (i > 60 && i < 80 ? 45 : 0); ui_update(&s); }
     s.cpu = 12; ui_update(&s); run(12); save("1-ai.raw");
     office_demo(s);
-    if (getenv("FIELD04_OFFICE") || getenv("FIELD04_REEL")) return 0;
+    if (getenv("FIELD04_OFFICE") || getenv("FIELD04_REEL") || getenv("FIELD04_LIFE") || getenv("FIELD04_SOAK")) return 0;
     ui_update(&s);
     if (getenv("FIELD04_MOTION")) { motion(s); return 0; }
     ui_show(1); save("2-sessions.raw"); ui_show(2); save("3-mac.raw"); ui_show(3); save("4-controls.raw");

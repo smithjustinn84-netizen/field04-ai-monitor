@@ -1,6 +1,7 @@
 // Pixel props and camera. The same code paints the simulator and the panel.
 // Only these short reactions override a pose. Never write to an agent's mood.
 #include "sketch.h"
+#include "life.h"
 #include <stdlib.h>
 
 sketch_t show;
@@ -172,7 +173,7 @@ void hand(int who, int x, int y, int u, int v, int bend) {
         disc(u - 1, v - 2, 2, CREAM);
         return;
     }
-    if (show.gag.kind >= KEYBOARD_CAT && abs(dy) > abs(dx)) {
+    if ((show.gag.kind >= KEYBOARD_CAT || playing()) && abs(dy) > abs(dx)) {
         for (int j = 0; j < 3; j++)
             for (int i = 0; i <= n; i++) {
                 int a = x + dx * i / n - arc(bend, i, n);
@@ -328,8 +329,8 @@ void act(int who, int pose, int dir, int t, int dx, int dy) {
     a->av->beat = LV_MAX(0, t);
 }
 static bool sipping(void) {
-    return !show.gag.kind && !(show.absent & SEAT(FOX)) && !show.body[FOX].av->role && show.body[FOX].av->mood == MOOD_IDLE &&
-           (show.frame + 29) % 107 < 22;
+    return !playing() && !life.blocked && !show.gag.kind && !(show.absent & SEAT(FOX)) && !show.body[FOX].av->role &&
+           show.body[FOX].av->mood == MOOD_IDLE && (show.frame + 29) % 107 < 22;
 }
 static bool typing(int who) {
     return !(show.absent & SEAT(who)) && show.body[who].av->mood == MOOD_WORKING;
@@ -453,6 +454,15 @@ static void preview_scene(const gallery_t *g, int half) {
 }
 void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent,
                  const gallery_t *gallery) {
+    static avatar_t understudy[AI_COUNT];
+    if (rehearsing()) {
+        for (int i = 0; i < AI_COUNT; i++)
+            understudy[i] = (avatar_t){.who = i, .mood = MOOD_IDLE, .scale = 6, .bg = UINT32_MAX};
+        actors = understudy;
+        absent = 0;
+    }
+    if (playing()) beat = life.now.t;
+    life.cat_x = -100;
     show = (sketch_t){.gag = p, .t = beat, .sub = beat * 2 + half, .frame = frame, .absent = absent};
     for (int i = 0; i < AI_COUNT; i++) {
         show.body[i].av = &actors[i];
@@ -467,6 +477,10 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
         story_sketch();
         break;
     case QUIET: {
+        if (playing()) {
+            life_sketch();
+            break;
+        }
         bool sip = sipping();
         int k = (frame + 29) % 107;
         if (sip) act(FOX, k >= 6 && k < 16 ? POSE_BLISS : POSE_PEEK, 1, k, 0, 0);
@@ -499,5 +513,7 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
     if (p.payback && beat < 8) emote(p.from, PORTRAIT, beat);
     if (gallery->cue.kind) preview_scene(gallery, half);
     else if (gallery->page) guest_window(gallery->page, frame);
+    if (!gallery->page) life_after();
+    album_draw();
     stage_present();
 }

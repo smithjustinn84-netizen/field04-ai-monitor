@@ -167,6 +167,18 @@ Tap **Office** in the top bar to visit the crew. It also opens after three minut
 
 On **1.15**, the bubble over each busy desk shows its priority project, saved task name and elapsed time. A question takes priority over running work. When several tasks are running, the bubble follows the one whose context is on the desk. The clock starts at the recorded turn start when available, otherwise when the bridge saw work begin. **Live** means there's no start time yet. **Ask** and **Done** identify waiting and just-finished turns. Bubbles get out of the way during scenes and previews.
 
+On **1.16**, open **Life** in the office footer. **Bonds** shows how Claude, Codex and Gemini get along and who the kitten likes best. Tap a pair for a preview. **Scenes** has ten chapters, including **Friends & rivals** and **Rare events**. Choose a scene, then use **Replay**, **Next** or **Done**. The preview cast can act out a full office even while a desk is empty. The plates and meters below still show the real occupants. Questions and alerts take priority.
+
+| Bonds after four simulated days | Secret handshake preview |
+| --- | --- |
+| ![Claude and Codex are rivals and both are best friends with Gemini](preview/bonds.png) | ![Claude and Codex do their secret handshake with sample readings below](preview/handshake.gif) |
+
+**Play guide** shows the gestures. Start in the upper window beside the clock when a regular is awake. Tap to knock, repeat to annoy the crew, hold and drag to give Claude a red dot to chase, pull down quickly to drop a snack, or swipe across to send a plane between desks. Tap a visiting kitten to pet it. Leaving during mischief and returning within a minute can catch the culprit.
+
+Only spontaneous interactions that reach their key moment count toward bonds. Friends and rivals take at least two different days together. Best friends and archrivals need at least three. Favors, pranks and apologies can change the relationship, and time apart softens it. A guest never inherits a regular's bond. The board remembers the kitten's favorites and keeps small souvenirs such as doodles and a party photo. It saves the first memory locally, then batches changes every 30 minutes to limit flash wear. A sudden power loss can forget that last interval. These counters contain no project names, chat text or thread IDs.
+
+The clock sets the office routine. Weather is simulated locally. Extra arms require multiple active Codex jobs. Claude's paper pile grows after five minutes of reported work. A streak starts on the second new completion observed for the same agent within twelve minutes. Reconnecting establishes a fresh baseline. The crew starts rationing supplies at 85% of a known five-hour or weekly limit. Scenes never send commands to your AI apps.
+
 Tap **Awards** in the footer to see what each agent has earned. The first completed turn puts a sprout on the desk. Five earn a pennant, and the trophy changes from bronze at 20 to silver at 50 and gold at 100. A guest earns credit for its home agent. Borrowed desks put away the owner's decorations until the owner returns. Pranks and previews don't earn anything.
 
 | Office with a guest | Awards |
@@ -195,7 +207,7 @@ Sonnet, Opus, Fable, Neon, Carbon, Astra and Sol have individual animations. Oth
 
 Look out the window for swallows and a balloon by day, an airship at twilight and a tiny visitor among the shooting stars at night. The background pauses during pranks, alerts and pending questions.
 
-With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping empty space in the room returns to the previous page, with a brief double take if you catch them playing ball.
+With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping empty space below the upper window returns to the previous page, with a brief double take if you catch them playing ball.
 
 On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet in the office. Claude will do almost anything for coffee. Codex can build a paper-plane launcher. Gemini can grab a cursor or put a coworker in a bubble. Some scenes need all three agents, and the disco ball only drops at night.
 
@@ -318,6 +330,8 @@ Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests concurrent agent activity, alerts, night dimming, Bluetooth and updates with a stand-in board. Run `pio run` in `firmware/` once first.
 - Run `firmware/sim/preview.sh OUT` after building the firmware to render each page and test touches, all six throw directions, scheduling, grudge expiry, alerts, seat handoffs and frame cleanup.
+- Run `FIELD04_SOAK=1 firmware/sim/preview.sh OUT` to simulate 14 office hours over seven dates with two restarts. It saves the album at the end of each day.
+- With Pillow installed, run `python3 firmware/sim/life_gallery.py OUT/sim OUT/life` to make an offline `index.html`, two highlights and a GIF for each of the 67 scenes. Allow about 5 GB of temporary space. To record a smaller raw sample, run `(cd OUT && FIELD04_LIFE=48 FIELD04_LAST=57 ./sim)` for the ten rare events.
 - With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for the original crew's pranks and a reproducible revenge sequence.
 - Run `python3 firmware/sim/office_gif.py OUT/sim OUT/duets --duets` for eight guest pranks, three crew replies, the clock preview and a delayed payback. Use `FIELD04_DUETS=1 firmware/sim/preview.sh OUT` for the same clips as raw RGB565LE streams. Allow about 1.8 GB of temporary space for the raw recordings.
 - Run `python3 firmware/sim/office_gif.py OUT/sim OUT/flybys --flybys` for all eight flying guests and a returning guest who gets a paper plane back. The simulator uses three occupied desks and synthetic readings. Allow about 1.4 GB of temporary space.

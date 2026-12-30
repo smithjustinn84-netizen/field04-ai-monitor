@@ -12,7 +12,7 @@
 #include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.15"
+#define FW "field04-ai 1.16"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -232,6 +232,11 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         if (!strcmp(play, "story")) wantPlay = 3;
         if (!strcmp(play, "cast")) wantPlay = 4;
         if (!strcmp(play, "visit")) wantPlay = 5;
+        if (!strcmp(play, "life")) wantPlay = 6;
+    }
+    if (!radio && j["officeScene"].is<int>()) {
+        int scene = j["officeScene"];
+        if (scene > 0 && scene < 128) wantPlay = 6 + scene;
     }
     if (j["ai"].is<JsonArray>()) apply(j);
     snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
@@ -333,7 +338,8 @@ void loop() {
     if (wantPlay) {
         int action = wantPlay;
         wantPlay = 0;
-        if (action == 5) office_invite();
+        if (action >= 6) office_life(action - 6);
+        else if (action == 5) office_invite();
         else if (action == 4) office_guests();
         else if (action == 3) office_story();
         else office_play(action == 2);

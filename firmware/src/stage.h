@@ -20,6 +20,7 @@ void stage_meter(int seat, int provider, int slot, int pct, int phase);
 size_t stage_bytes(void);
 void paint(int x, int y, int w, int h, unsigned color);
 void stage_present(void);
+int stage_prize(int who);
 typedef struct {
     int page, partner, beat;
     role_t role;

@@ -1,6 +1,7 @@
 // Small friendly interludes. The office director owns time and eligibility.
 #include "sketch.h"
 #include "office_cat.h"
+#include "life.h"
 #include <stdlib.h>
 
 // Spectators stay in their normal pose if asleep, absent or visiting.
@@ -58,6 +59,7 @@ static void cat_scene(int t) {
     int x = step(t, 15, 9, 250, 202);
     int y = 199 - step(t, 3, 6, 0, 20) - step(t, 15, 9, 0, 14) - arc(24, t - 15, 9) + arc(3, t - 24, 5);
     y += step(t, 69, 8, 0, 55); // Slip back under the desk before the cut.
+    life_cat_hit(x, y - 17);
     bool rest = t >= 39;
     int tap = (t - 32) % 8;
     int head = (t >= 12 && t < 16) || (t >= 24 && t < 27) || (t >= 32 && t < 39 && tap < 4);

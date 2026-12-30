@@ -23,6 +23,7 @@ void office_play(bool plane_only);
 void office_invite(void);
 void office_story(void);
 void office_guests(void);
+void office_life(int scene);
 const char *office_action(void);
 #ifdef __cplusplus
 }

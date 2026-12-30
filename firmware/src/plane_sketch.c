@@ -1,4 +1,5 @@
 #include "sketch.h"
+#include "life.h"
 #include <stdlib.h>
 
 static int toward(int a, int b) {
@@ -40,6 +41,11 @@ static void single(void) {
     bool duck = p.outcome == DUCK, caught = p.outcome == CATCH;
     int victim = duck ? 3 - a - b : b;
     windup(a, b, t);
+    // The regulars learn who folds dangerous stationery. Guest avatars
+    // have their own visit history and never inherit the desk's feelings.
+    bool familiar = (life.signals.regulars & duo(a, b)) == duo(a, b);
+    if (familiar && t >= 4 && t < 14 && (bond(a, b)->bond <= -4 || (b == BOT && bond(a, b)->hits)))
+        act(b, POSE_GLARE, -d, t, 3 * d, 0);
     if (duck && t >= 15 && t < 33) {
         int drop = lerp(0, 34, t - 17, 4) - lerp(0, 34, t - 24, 5);
         act(b, t < 27 ? POSE_TRACK : POSE_PEEK, t <= 22 ? -d : d, t, 0, drop);
@@ -65,7 +71,7 @@ static void single(void) {
         int k = t - land, x = DESK_X(b) - 32 * d, y = 124 + lerp(0, 33, k - 7, 6);
         hand(b, DESK_X(b) - d * 16, 148, x, y + 4, 0);
         plane(x - d * 5, y, d, 1, 3, false);
-        if (k >= 3) emote(a, QUESTION, k - 3);
+        if (k >= 3) emote(a, familiar && bond(a, b)->bond >= 4 ? LOVE : QUESTION, k - 3);
     } else if (!caught)
         bounce(a, victim, show.sub - 2 * land);
     if (duck && t >= 28 && t < 35) emote(b, DOTS, t - 28);
@@ -125,8 +131,8 @@ static void war(void) {
     if (t >= 53 && t < 62) hit(c, a, t - 53);
     if (t >= 60 && t < 65) hit(a, c, t - 60);
     if (t >= 48 && t < 62) windup(b, c, t - 48);
-    int peg = b == JELLY ? 264 : 137;
-    if (t >= 65)
+    int peg = ceiling_peg(b);
+    if (t >= PLANE_STICKS)
         for (int i = 0; i < 3; i++)
             act(i, POSE_TRACK, DESK_X(i) < peg ? 1 : -1, t, 0, 0);
     cast();
@@ -141,8 +147,8 @@ static void war(void) {
         int s = show.sub - 116, d = peg > DESK_X(b) ? 1 : -1;
         int y = lerp(123, 33, s, 14);
         int x = lerp(DESK_X(b) + d * 33, peg, s, 14);
-        plane(x, y, d, -8 + (t >= 65 ? wave(t * 3) / 2 : 0), 3, t < 65);
-        if (t >= 65) burst(peg, 27, t - 65, GOLD);
+        plane(x, y, d, -8 + (t >= PLANE_STICKS ? wave(t * 3) / 2 : 0), 3, t < PLANE_STICKS);
+        if (t >= PLANE_STICKS) burst(peg, 27, t - PLANE_STICKS, GOLD);
         if (t >= 67) emote(b, DOTS, t - 67);
     }
 }
