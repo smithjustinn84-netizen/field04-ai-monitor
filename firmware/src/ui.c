@@ -399,6 +399,14 @@ void ui_toast(const char *m, bool ok) {
     lv_obj_remove_flag(toast, LV_OBJ_FLAG_HIDDEN);
     lv_timer_reset(toast_timer); lv_timer_resume(toast_timer);
 }
+void ui_dim(int b) {
+    static lv_obj_t *shade; static int now = 100;
+    if (b == now) return;
+    now = b;
+    if (!shade) shade = fill(lv_layer_sys(), 0, 0, 800, 480, 0, 0);
+    lv_obj_set_style_bg_opa(shade, (100 - b) * 255 / 100, 0);
+    show(shade, b < 100);
+}
 void ui_updating(void) {
     lv_obj_t *o = fill(lv_layer_top(), 0, 0, 800, 480, C_BG, 0);
     text(o, 20, 184, 760, &font_44, C_TEXT, LV_TEXT_ALIGN_CENTER, "Updating the display");

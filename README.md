@@ -107,6 +107,21 @@ These settings go in `config.json`, and changes apply straight away:
 
 Boards with firmware older than 1.4 show a short message at the bottom instead.
 
+### Night dimming
+
+From 22:00 to 07:00 the screen is dimmed to 40%. Touch it for full brightness, and it dims again 20 seconds after the last touch. Alerts still appear, at the dimmed level.
+
+To change this, add a line to `config.json`. Changes apply straight away:
+
+```json
+"night": {"from": "23:30", "to": "06:00", "brightness": 25}
+```
+
+- `"brightness": 0` turns the screen off at night. A touch wakes it, and alerts don't.
+- `"night": false` turns dimming off.
+
+The board's backlight can only be on or off, so dimming darkens the picture and a faint glow stays. In a very dark room, `0` works better. This needs firmware 1.5 or newer on the board.
+
 ### AI usage limits
 
 Context and recent chats show up by themselves. For the usage limits, the Mac needs:

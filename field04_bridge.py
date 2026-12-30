@@ -103,6 +103,29 @@ def until(ts):
     return f"{m // 1440}d {m // 60 % 24}h" if m >= 1440 else f"{m // 60}h {m % 60}m" if m >= 60 else f"{m}m"
 
 
+NIGHT = {"from": "22:00", "to": "07:00", "brightness": 40}  # config.json can change any of these, or turn it off with false
+_night_bad = None
+
+
+def night_level(now):
+    """How bright the display should be at this time of day, from 0 (off) to 100."""
+    global _night_bad
+    cfg = load_config().get("night", {})
+    if cfg is False or cfg is None:
+        return 100
+    try:
+        n = NIGHT | (cfg if isinstance(cfg, dict) else {"from": cfg})
+        a, b = (datetime.strptime(n[k], "%H:%M").time() for k in ("from", "to"))
+        level = min(100, max(0, int(n["brightness"])))
+    except (ValueError, TypeError) as e:
+        if _night_bad != str(cfg):
+            log("the night setting in config.json can't be used, so the display stays bright:", e)
+        _night_bad = str(cfg)
+        return 100
+    t = now.time()
+    return level if (a <= t < b if a <= b else t >= a or t < b) else 100
+
+
 # ---------- Mac controls ----------
 class Brightness:
     """Built-in display brightness. Does not control external monitors."""
@@ -741,7 +764,7 @@ class Readings:
         t0, n0 = self.net
         n1, t1 = psutil.net_io_counters(), time.time()
         self.net, dt = (t1, n1), max(t1 - t0, 0.05)
-        return {"time": now.strftime("%H:%M"), "date": now.strftime("%A %-d %B"), **self.ai.snapshot(),
+        return {"dim": night_level(now), "time": now.strftime("%H:%M"), "date": now.strftime("%A %-d %B"), **self.ai.snapshot(),
                 "mac": {"cpu": round(psutil.cpu_percent()), "ram": round(vm.percent),
                         "rt": f"{(vm.total - vm.available) / 2**30:.1f} of {vm.total / 2**30:.0f} GB",
                         "dsk": round(psutil.disk_usage("/System/Volumes/Data").percent),
