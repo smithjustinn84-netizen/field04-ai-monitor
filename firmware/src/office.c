@@ -15,6 +15,8 @@ LV_FONT_DECLARE(font_44)
 static const char *names[] = {"Claude", "Codex", "Gemini"};
 static const unsigned accent[] = {0xffab75, 0x69f3c0, 0xc1b6ff};
 static lv_obj_t *scene, *clock_label, *status[3], *arrow[3], *toss, *play, *caption;
+static lv_obj_t *nameplate[AI_COUNT], *shared_unit[AI_COUNT], *shared_name[AI_COUNT];
+static int guests, provider[AI_COUNT], routes[AI_COUNT], pressed_route, regulars;
 static struct {
     lv_obj_t *unit, *value;
     int pct, phase;
@@ -29,6 +31,11 @@ static lv_obj_t *dashboard_body;
 static mischief_t book;
 static prank_t prank;
 static lv_timer_t *glide;
+static gag_t previous_visit, previous_story, manual_story;
+static bool story_played, clock_pressed, clock_held;
+static int preview;
+static uint32_t preview_start;
+static lv_obj_t *cast_list, *cast_title, *cast_names[PREVIEW_COLS];
 
 static void visible(lv_obj_t *obj, bool yes) {
     if (yes != lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
@@ -60,11 +67,20 @@ static void tint(lv_obj_t *label, unsigned rgb) {
 static bool readings(int who, const ai_t *agent) {
     int values[METER_COUNT] = {context_percent(agent), agent->h5, agent->wk};
     bool changed = false;
+    bool shared = provider[who] != who;
+    visible(shared_unit[who], shared);
+    visible(shared_name[who], shared);
+    if (shared) {
+        static const char *owners[] = {"Shared · Claude", "Shared · Codex", "Shared · Gemini"};
+        update_label(shared_name[who], owners[provider[who]]);
+        tint(shared_name[who], role_accent(actors[who].role));
+    }
     for (int k = 0; k < METER_COUNT; k++) {
         lv_obj_t *value = gauges[who][k].value;
-        visible(gauges[who][k].unit, !agent->off);
-        visible(value, !agent->off);
-        if (agent->off) continue;
+        bool shown = !agent->off && (!shared || k == CONTEXT_SLOT);
+        visible(gauges[who][k].unit, shown);
+        visible(value, shown);
+        if (!shown) continue;
         int pct = values[k];
         if (pct != gauges[who][k].pct) {
             gauges[who][k].pct = pct;
@@ -86,12 +102,13 @@ static void draw_meters(bool reset) {
     for (int i = 0; i < AI_COUNT; i++) {
         if (absent & SEAT(i)) continue;
         for (int k = 0; k < METER_COUNT; k++) {
+            if ((guests & SEAT(i)) && k != CONTEXT_SLOT) break;
             int pct = gauges[i][k].pct;
             // Stagger the small highlights. Only real usage changes the fill.
             unsigned t = (ambient + 17 * i + 31 * k) % 97;
             int phase = pct > 0 && t < 6 ? 1 + t / 2 : 0;
             if (reset || gauges[i][k].phase != phase) {
-                stage_meter(i, k, pct, phase);
+                stage_meter(i, provider[i], k, pct, phase);
                 gauges[i][k].phase = phase;
             }
         }
@@ -103,16 +120,17 @@ static bool ready(void) {
 }
 static void controls(void) {
     bool caught = prank.kind == BOSS && beat >= cues[BOSS].impact;
-    visible(toss, ready() && !prank.kind);
-    visible(play, ready() && !caught);
+    bool story = prank.kind >= KEYBOARD_CAT;
+    visible(toss, !preview && ready() && !prank.kind);
+    visible(play, !preview && (story || (ready() && !caught)));
     visible(caption, prank.kind != QUIET);
-    update_label(lv_obj_get_child(play, 0), prank.kind ? "Boss!" : "Prank");
+    update_label(lv_obj_get_child(play, 0), story ? "Done" : prank.kind ? "Boss!" : "Prank");
     if (prank.kind)
         update_label(caption, caught ? "Hard at work" : prank.payback ? "Payback!" : cues[prank.kind].caption);
 }
 static void halfway(lv_timer_t *timer) {
     lv_timer_pause(timer);
-    if (active && sketch_smooth(prank, beat)) draw_sketch(prank, beat, 1, frame, actors, absent);
+    if (active && sketch_smooth(prank, beat)) draw_sketch(prank, beat, 1, frame, actors, absent, 0);
 }
 static void render(void) {
     bool party = prank.kind == RAVE && beat >= 6 && beat < cues[RAVE].duration - 6;
@@ -120,7 +138,7 @@ static void render(void) {
     if (reset) {
         dimmed = party;
         repaint = false;
-        stage_reset(lighting, absent, party);
+        stage_reset(lighting, absent, guests, party);
     }
     stage_ambient(ambient);
     draw_meters(reset);
@@ -131,26 +149,64 @@ static void render(void) {
         lv_timer_resume(glide);
     } else
         lv_timer_pause(glide);
-    draw_sketch(prank, beat, 0, frame, actors, absent);
+    draw_sketch(prank, beat, 0, frame, actors, absent, preview);
+}
+static void cast_page(int page) {
+    preview = page;
+    visible(cast_list, page != 0);
+    visible(clock_label, !page);
+    if (!page) return;
+    preview_start = lv_tick_get();
+    update_label(cast_title, page == 1 ? "Guest preview   ·   1 of 2" : "Guest preview   ·   2 of 2");
+    for (int i = 0; i < PREVIEW_COLS; i++) {
+        role_t role = preview_role(page, i);
+        update_label(cast_names[i], role == VISITOR ? "Other models" : role_name(role));
+        tint(cast_names[i], role_accent(role));
+    }
 }
 static void rest(void) {
+    if (preview) cast_page(0);
     prank = (prank_t){0};
     beat = -1;
     last = lv_tick_get();
     delay_ms = next_delay(&book);
+    story_played = false;
     lv_timer_pause(glide);
     controls();
 }
 static void begin(prank_t p) {
-    if (!active || !can_play(p, eligible, lighting == 2)) return;
+    int allowed = p.kind >= KEYBOARD_CAT ? regulars : eligible;
+    if (!active || preview || !can_play(p, allowed, lighting == 2)) return;
+    if (p.kind >= KEYBOARD_CAT) {
+        previous_story = p.kind;
+        story_played = true;
+    } else if (guests) previous_visit = p.kind;
     prank = p;
     beat = 0;
     controls();
     render();
 }
 void office_play(bool plane_only) {
-    if (!active || prank.kind || !ready()) return;
-    begin(choose_prank(&book, eligible, lighting == 2, plane_only));
+    if (!active || preview || prank.kind || !ready()) return;
+    begin(guests ? visiting_prank(&book, eligible, lighting == 2, plane_only, previous_visit)
+                 : choose_prank(&book, eligible, lighting == 2, plane_only));
+}
+void office_guests(void) {
+    if (!active || paused || exit_in) return;
+    int next = (preview + 1) % 3;
+    rest();
+    cast_page(next);
+    controls();
+    render();
+}
+void office_story(void) {
+    if (!active || paused || preview || exit_in) return;
+    // A clock tap may call the pilot in daylight too. It still needs Gemini.
+    prank_t p = next_story(regulars, true, manual_story);
+    if (!p.kind) { office_guests(); return; }
+    manual_story = p.kind;
+    rest();
+    begin(p);
 }
 static void caught(void) {
     if (!ready() || !prank.kind || (prank.kind == BOSS && beat >= cues[BOSS].impact)) return;
@@ -158,7 +214,7 @@ static void caught(void) {
     // Never charge an interrupted prank that hasn't landed yet.
     prank = (prank_t){.kind = BOSS, .cast = eligible};
     beat = cues[BOSS].impact;
-    remember_prank(&book, prank);
+    if (!guests) remember_prank(&book, prank);
     controls();
     render();
 }
@@ -168,7 +224,10 @@ static void tap_plane(lv_event_t *e) {
 }
 static void tap_play(lv_event_t *e) {
     (void)e;
-    if (prank.kind)
+    if (prank.kind >= KEYBOARD_CAT) {
+        rest();
+        render();
+    } else if (prank.kind)
         caught();
     else
         office_play(false);
@@ -176,31 +235,55 @@ static void tap_play(lv_event_t *e) {
 static void press_room(lv_event_t *e) {
     (void)e;
     pressed_desk = -1;
+    clock_pressed = clock_held = false;
     if (!lv_indev_active()) return;
     lv_point_t pt;
     lv_indev_get_point(lv_indev_active(), &pt);
+    clock_pressed = !preview && pt.y < 87 && abs((int)pt.x - 400) < 80;
+    if (preview && pt.y < 178) return;
     // The actors can jump or walk between press and release. Hit-test the
     // actual pose at press time, in reverse paint order. Plaques never move.
     for (int i = AI_COUNT - 1; i >= 0; --i) {
         if (absent & SEAT(i)) continue;
         if (pt.y >= 360 && pt.y < 440 && abs((int)pt.x - DESK_X(i) * 2) <= 124) {
             pressed_desk = i;
+            pressed_route = routes[i];
             return;
         }
         if (pt.y < 340 && abs((int)pt.x - show.body[i].x * 2) <= AV_W * 3 + 8 &&
             abs((int)pt.y - show.body[i].y * 2) <= AV_H * 3 + 8) {
             pressed_desk = i;
+            pressed_route = routes[i];
             return;
         }
     }
 }
+static void hold_room(lv_event_t *e) {
+    (void)e;
+    if (clock_pressed && !clock_held) {
+        clock_held = true;
+        office_guests();
+    }
+}
 static void tap_room(lv_event_t *e) {
     (void)e;
-    if (pressed_desk >= 0 && ui_inspect(pressed_desk)) return;
-    // Let the double take read on a short tap during the beach-ball bit.
-    // The footer, second tap and normal navigation always leave immediately.
+    if (clock_held) return;
     lv_point_t pt = {0, 460};
     if (lv_indev_active()) lv_indev_get_point(lv_indev_active(), &pt);
+    if (clock_pressed) {
+        if (pt.y < 87 && abs((int)pt.x - 400) < 80) office_story();
+        return;
+    }
+    if (preview && pt.y < 178) {
+        if (pt.x >= 650 && pt.y < 68) rest();
+        else cast_page(3 - preview);
+        controls();
+        render();
+        return;
+    }
+    if (pressed_desk >= 0 && (routes[pressed_desk] != pressed_route || ui_inspect(pressed_desk))) return;
+    // Let the double take read on a short tap during the beach-ball bit.
+    // The footer, second tap and normal navigation always leave immediately.
     if (pt.y < 440 && prank.kind == BOSS && beat < cues[BOSS].impact) {
         caught();
         exit_in = 6;
@@ -210,21 +293,41 @@ static void tap_room(lv_event_t *e) {
 void office_tick(void) {
     if (!active) return;
     frame++;
-    if (!paused && !prank.kind) ambient++;
+    if (!paused && !prank.kind && !preview) ambient++;
     if (exit_in && !--exit_in) {
         office_close();
         return;
     }
-    if (prank.kind) {
+    if (preview) {
+        if (lv_tick_elaps(preview_start) >= 20000) rest();
+    } else if (prank.kind) {
         beat++;
         if (beat == prank_impact(prank)) {
-            remember_prank(&book, prank);
+            if (!guests) remember_prank(&book, prank);
             controls();
         }
-        if (beat >= prank_duration(prank)) rest();
-    } else if (ready() && lv_tick_elaps(last) >= delay_ms) {
-        office_play(false);
-        return;
+        if (beat >= prank_duration(prank)) {
+            if (prank.kind < GAG_COUNT) rest();
+            else {
+                // Leave the original 45–120 second prank timer intact.
+                prank = (prank_t){0};
+                beat = -1;
+                controls();
+            }
+        }
+    } else if (!paused && eligible) {
+        uint32_t elapsed = lv_tick_elaps(last);
+        uint32_t when = 18000 + delay_ms % 13000;
+        if (elapsed >= delay_ms) {
+            if (ready()) { office_play(false); return; }
+            rest();
+        } else if (!story_played && elapsed >= when && elapsed < when + 4000) {
+            // One brief interlude between antics. Don't start a stale one
+            // after a sleeping computer or an alert has delayed the room.
+            story_played = true;
+            prank_t p = next_story(regulars, lighting == 2, previous_story);
+            if (p.kind) { begin(p); return; }
+        }
     }
     render();
 }
@@ -238,6 +341,7 @@ int office_throw_step(void) {
     return active && prank.kind == PLANE ? beat : -1;
 }
 const char *office_action(void) {
+    if (preview) return preview == 1 ? "Guest preview 1" : "Guest preview 2";
     return prank.kind ? cues[prank.kind].caption : "";
 }
 
@@ -283,13 +387,38 @@ void office_close(void) {
 void office_sync(const state_t *s, bool alert) {
     if (!active) return;
     int hour = atoi(s->time), light = hour < 6 || hour >= 20 ? 2 : hour >= 17 || hour < 8 ? 1 : 0;
-    int off = 0, seats = 0;
+    int off = 0, seats = 0, borrowed = 0, models = 0;
     bool changed = lv_obj_has_flag(scene, LV_OBJ_FLAG_HIDDEN);
-    bool blocked = alert;
+    bool blocked = alert, handoff = false;
     update_label(clock_label, s->time);
     for (int i = 0; i < AI_COUNT; i++) {
-        const ai_t *data = &s->ai[i];
+        const office_seat_t *seat = &s->seats[i];
+        provider[i] = seat->route ? seat->provider : i;
+        ai_t reading = s->ai[provider[i]];
+        if (seat->route) {
+            reading.mood = seat->mood;
+            reading.ctx_k = seat->ctx_k;
+            reading.win_k = seat->win_k;
+            memcpy(reading.status, seat->status, sizeof reading.status);
+        }
+        if (provider[i] != i) borrowed |= SEAT(i);
+        if (routes[i] != seat->route) handoff = true;
+        routes[i] = seat->route;
+        if (!s->ai[i].off && s->ai[i].mood == MOOD_WAITING) blocked = true;
+        const ai_t *data = &reading;
         avatar_t *a = &actors[i];
+        a->role = seat->route ? avatar_role(seat->name) : REGULAR;
+        if (a->role) models |= SEAT(i);
+        const char *name = a->role ? seat->name : names[i];
+        unsigned ink = a->role ? role_accent(a->role) : accent[i];
+        update_label(nameplate[i], name);
+        tint(nameplate[i], ink);
+        tint(arrow[i], ink);
+        const lv_font_t *face = strlen(name) > 7 ? &font_16 : &font_20;
+        if (lv_obj_get_style_text_font(nameplate[i], 0) != face) {
+            lv_obj_set_style_text_font(nameplate[i], face, 0);
+            lv_obj_set_y(nameplate[i], face == &font_20 ? 363 : 365);
+        }
         bool low = data->h5 >= 85 || data->wk >= 85;
         if (data->off)
             off |= SEAT(i);
@@ -318,12 +447,16 @@ void office_sync(const state_t *s, bool alert) {
     paused = blocked;
     bool was_ready = ready();
     eligible = blocked ? 0 : seats;
-    if (off != absent || light != lighting) {
+    regulars = eligible & ~models;
+    if (off != absent || light != lighting || handoff || borrowed != guests) {
+        guests = borrowed;
         absent = off;
         lighting = light;
         changed = repaint = true;
     }
-    if ((prank.kind && !can_play(prank, eligible, lighting == 2)) || (!was_ready && ready())) {
+    int allowed = prank.kind >= KEYBOARD_CAT ? regulars : eligible;
+    if (handoff || (preview && blocked) || (prank.kind && !can_play(prank, allowed, lighting == 2)) ||
+        (!prank.kind && !preview && !was_ready && ready())) {
         rest();
         changed = true;
     }
@@ -370,6 +503,7 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     lv_obj_set_size(scene, 800, 480);
     lv_obj_remove_flag(scene, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(scene, press_room, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(scene, hold_room, LV_EVENT_LONG_PRESSED, NULL);
     lv_obj_add_event_cb(scene, tap_room, LV_EVENT_CLICKED, NULL);
     visible(scene, false);
     lv_obj_t *canvas = lv_canvas_create(scene);
@@ -379,15 +513,27 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     glide = lv_timer_create(halfway, 55, NULL);
     lv_timer_pause(glide);
     clock_label = label(scene, 400, 23, 134, &font_44, 0xffe7aa, "");
+    cast_list = lv_obj_create(scene);
+    lv_obj_remove_style_all(cast_list);
+    lv_obj_remove_flag(cast_list, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(cast_list, 800, 178);
+    cast_title = label(cast_list, 400, 6, 410, &font_20, 0xffe7aa, "");
+    label(cast_list, 62, 6, 102, &font_20, 0xffefd4, "Next >");
+    label(cast_list, 738, 6, 102, &font_20, 0xffefd4, "Done");
+    for (int i = 0; i < PREVIEW_COLS; i++)
+        cast_names[i] = label(cast_list, 100 + i * 200, 147, 188, &font_20, 0xffffff, "");
+    visible(cast_list, false);
     static const char *units[] = {"CTX", "5 HR", "WEEK"};
     for (int i = 0; i < AI_COUNT; i++) {
         actors[i] = (avatar_t){.who = i, .scale = 6, .bg = UINT32_MAX};
         int cx = DESK_X(i) * 2;
-        lv_obj_t *name = label(scene, cx - 54, 363, 94, &font_20, accent[i], names[i]);
-        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
+        nameplate[i] = label(scene, cx - 54, 363, 94, &font_20, accent[i], names[i]);
+        lv_obj_set_style_text_align(nameplate[i], LV_TEXT_ALIGN_LEFT, 0);
         status[i] = label(scene, cx + 42, 363, 112, &font_20, 0xfff1db, "");
         lv_obj_set_style_text_align(status[i], LV_TEXT_ALIGN_RIGHT, 0);
         arrow[i] = label(scene, cx + 110, 363, 18, &font_20, accent[i], ">");
+        shared_unit[i] = label(scene, cx + 40, 391, 152, &font_16, 0xbeb5cd, "5 HR  +  WEEK");
+        shared_name[i] = label(scene, cx + 40, 408, 152, &font_20, accent[i], "");
         for (int k = 0; k < METER_COUNT; k++) {
             int x = METER_X(i, k) * 2 + 14;
             gauges[i][k].unit = label(scene, x, 391, 48, &font_16, 0xbeb5cd, units[k]);

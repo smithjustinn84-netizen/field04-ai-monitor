@@ -31,10 +31,10 @@ void stage_init(lv_obj_t *obj, uint16_t *base, uint16_t *work, uint16_t *out) {
     pixels = out;
     canvas = obj;
 }
-void stage_reset(int light, int off, bool dim) {
+void stage_reset(int light, int off, int guests, bool dim) {
     light_level = light;
     party = dim;
-    room_paint(background, light, off, sky);
+    room_paint(background, light, off, guests, sky);
     if (dim) {
         // Shade the view on the way into the party, never the clock, status
         // plates or touch targets. No alternating full-screen flashes.
@@ -62,9 +62,9 @@ void stage_ambient(uint32_t tick) { ambient_tick = tick; }
 
 // Each icon occupies just 26 x 36 panel pixels in the existing canvas.
 // Never repaint the room or allocate a separate canvas when a value changes.
-void stage_meter(int who, int slot, int pct, int phase) {
-    int x = METER_X(who, slot) - 18, y = 196;
-    room_meter(background, x, y, who, pct, phase);
+void stage_meter(int seat, int provider, int slot, int pct, int phase) {
+    int x = METER_X(seat, slot) - 18, y = 196;
+    room_meter(background, x, y, provider, pct, phase);
     for (int j = y; j < y + 18; j++) {
         uint16_t *line = pixels + j * 1600;
         for (int i = x; i < x + 13; i++) {

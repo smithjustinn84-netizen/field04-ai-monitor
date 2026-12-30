@@ -22,7 +22,7 @@ static inline int context_percent(const ai_t *agent) {
 typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
 typedef struct {
     int mood;
-    char project[65], title[129], source[17], age[10];
+    char project[65], title[129], source[32], age[10];
     int key;
 } thread_row_t;
 typedef struct {
@@ -30,9 +30,16 @@ typedef struct {
     thread_row_t rows[THREAD_ROWS];
 } thread_page_t;
 typedef struct { char name[28]; int cpu; } top_t;
+// A nonzero route is an Office-only partition of a provider's threads.
+// AI, Sessions, limits and alerts always use the original ai[] records.
+typedef struct {
+    int provider, route, mood, ctx_k, win_k;
+    char name[24], status[28];
+} office_seat_t;
 typedef struct {
     char time[8], date[24];
     ai_t ai[AI_COUNT];
+    office_seat_t seats[AI_COUNT];
     ses_t ses[MAX_SES]; int n_ses;
     int cpu, ram, dsk, bat, ac, up, dn;
     char ramtxt[16];
@@ -55,6 +62,12 @@ bool ui_inspect(int agent);           // tap on this avatar, or -1 to return
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c
+typedef enum {
+    REGULAR, SONNET, NEON, FABLE, OPUS, CARBON, ASTRA, SOL, VISITOR, ROLE_COUNT
+} role_t;
+role_t avatar_role(const char *name);
+const char *role_name(role_t role);
+unsigned role_accent(role_t role);
 enum { POSE_NORMAL, POSE_THROW, POSE_TRACK, POSE_HIT, POSE_LAUGH,
        POSE_PEEK, POSE_GLARE, POSE_PANIC, POSE_BLISS, POSE_NOM, POSE_SQUINT,
        POSE_LIGHTS_OUT, POSE_BOOT, POSE_TYPE, POSE_DANCE, POSE_WALK, POSE_SHY, POSE_FOCUS };
@@ -66,6 +79,7 @@ typedef struct {
     bool low;
     uint32_t frame;
     int pose, direction, beat;
+    role_t role;
 } avatar_t;
 #define AV_W 28
 #define AV_H 26

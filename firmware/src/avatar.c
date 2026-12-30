@@ -563,10 +563,16 @@ static void acting(const avatar_t *a, uint32_t f) {
 
 // The office draws directly onto its restored backdrop. Dashboard sprites
 // have their own opaque canvas. The shared tile uses one transparent key.
+#include "guest_art.h"
+
 const avatar_tile_t *avatar_tile(avatar_t *a) {
     uint32_t f = a->frame++;
     for (int y = 0; y < AV_H; y++)
         for (int x = 0; x < AV_W; x++) tile.data[y][x] = a->bg;
+    if (a->role) {
+        visit(a, f);
+        return &tile;
+    }
     int mood = a->pose == POSE_NORMAL ? a->mood : a->pose == POSE_TYPE ? MOOD_WORKING : MOOD_IDLE;
     if (a->who == AI_CLAUDE)
         fox(mood, f);
@@ -624,6 +630,7 @@ void avatar_draw(avatar_t *a) {
 
 void avatar_create(avatar_t *a, lv_obj_t *parent, int who, int scale, uint32_t bg) {
     a->who = who;
+    a->role = REGULAR;
     a->scale = scale;
     a->bg = bg;
     a->mood = MOOD_ASLEEP;

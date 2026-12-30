@@ -8,18 +8,20 @@
 // mullions are painted once and stay in front of moving scenery.
 #define SKY_H 96
 typedef uint16_t sky_mask_t[SKY_H][ROOM_W / 16];
-void room_paint(uint16_t *pixels, int lighting, int absent, sky_mask_t *sky);
+void room_paint(uint16_t *pixels, int lighting, int absent, int guests, sky_mask_t *sky);
 void room_meter(uint16_t *pixels, int x, int y, int who, int pct, int phase);
 void sky_draw(const sky_mask_t *sky, int light, uint32_t tick);
 
 void stage_init(lv_obj_t *canvas, uint16_t *backdrop, uint16_t *scratch, uint16_t *pixels);
-void stage_reset(int light, int off, bool dim);
+void stage_reset(int light, int off, int guests, bool dim);
 void stage_ambient(uint32_t tick);
-void stage_meter(int who, int slot, int pct, int phase);
+void stage_meter(int seat, int provider, int slot, int pct, int phase);
 size_t stage_bytes(void);
 void paint(int x, int y, int w, int h, unsigned color);
 void stage_present(void);
-void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent);
+void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent, int preview);
+enum { PREVIEW_COLS = 4 };
+role_t preview_role(int preview, int column);
 bool sketch_smooth(prank_t p, int beat);
 
 #ifndef ESP_PLATFORM

@@ -12,7 +12,7 @@
 #include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.11"
+#define FW "field04-ai 1.12"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -105,6 +105,28 @@ static bool displayInit() {
 
 // ---- incoming data ----
 template <size_t N> static void str(char (&dst)[N], JsonVariantConst v) { strlcpy(dst, v | "", N); }
+static bool seating(state_t &s, JsonArrayConst seats) {
+    if (!s.browse || seats.size() < 2 || seats.size() > AI_COUNT) return false;
+    int owner = -1;
+    for (JsonVariantConst row : seats) {
+        int i = row["i"] | -1, a = row["a"] | -1;
+        // In a three-seat office there can be only one lending provider.
+        if (i < 0 || i >= AI_COUNT || a < 0 || a >= AI_COUNT || (owner >= 0 && a != owner)) return false;
+        if (s.seats[i].route || s.ai[a].off ||
+            (s.ai[a].mood != MOOD_WORKING && s.ai[a].mood != MOOD_WAITING)) return false;
+        if (i != a && !s.ai[i].off && s.ai[i].mood != MOOD_ASLEEP) return false;
+        owner = a;
+        office_seat_t &d = s.seats[i];
+        d.route = row["r"] | 0; d.provider = a; d.mood = row["m"] | -1;
+        d.ctx_k = row["c"] | -1; d.win_k = row["w"] | -1;
+        str(d.name, row["n"]); str(d.status, row["s"]);
+        if (d.route <= 0 || (!d.name[0] && a != i) || !d.status[0] ||
+            (d.mood != MOOD_WORKING && d.mood != MOOD_WAITING)) return false;
+        for (int j = 0; j < AI_COUNT; j++)
+            if (j != i && s.seats[j].route == d.route) return false;
+    }
+    return owner >= 0 && s.seats[owner].route;
+}
 static void apply(JsonDocument &j) {
     static state_t s;
     str(s.time, j["time"]); str(s.date, j["date"]);
@@ -133,6 +155,9 @@ static void apply(JsonDocument &j) {
     JsonVariantConst l = j["al"];
     s.al_id = l["id"] | 0; s.al_ai = constrain((int)(l["a"] | 0), 0, AI_COUNT - 1); s.al_ask = l["k"] | 0; str(s.al_title, l["t"]);
     s.browse = (j["browse"] | 0) == 1;
+    memset(s.seats, 0, sizeof s.seats);
+    if (j["seats"].is<JsonArray>() && !seating(s, j["seats"].as<JsonArrayConst>()))
+        memset(s.seats, 0, sizeof s.seats);  // Ignore an incomplete or stale split as a unit.
     JsonVariantConst view = j["view"];
     thread_page_t &v = s.view;
     v.token = view["id"] | 0; v.agent = view["a"] | -1; v.tab = view["tab"] | -1;
@@ -180,11 +205,13 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         int who = j["officeDesk"];
         if (who >= -1 && who < AI_COUNT) wantDesk = who;
     }
-    // USB can press either existing play control for a live screen check.
+    // USB screen checks exercise the same controls, including clock tap/hold.
     if (!radio && j["officePlay"].is<const char *>()) {
         const char *play = j["officePlay"];
         if (!strcmp(play, "prank")) wantPlay = 1;
         if (!strcmp(play, "plane")) wantPlay = 2;
+        if (!strcmp(play, "story")) wantPlay = 3;
+        if (!strcmp(play, "cast")) wantPlay = 4;
     }
     if (j["ai"].is<JsonArray>()) apply(j);
     snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
@@ -283,7 +310,13 @@ void loop() {
     if (quiet && millis() - max(quiet, (uint32_t)lastRx) > 10 * 60000UL) backlight(false);   // Mac asleep or bridge stopped
     if (wantPage >= 0) { ui_show(wantPage); wantPage = -1; }
     if (wantDesk >= -1) { int who = wantDesk; wantDesk = -2; ui_inspect(who); }
-    if (wantPlay) { office_play(wantPlay == 2); wantPlay = 0; }
+    if (wantPlay) {
+        int action = wantPlay;
+        wantPlay = 0;
+        if (action == 4) office_guests();
+        else if (action == 3) office_story();
+        else office_play(action == 2);
+    }
     if (wantShot) { wantShot = false; sendShot(); }
     uint32_t w = lv_timer_handler();
     delay(constrain(w, 1, 10));

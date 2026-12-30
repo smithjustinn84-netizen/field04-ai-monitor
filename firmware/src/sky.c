@@ -4,6 +4,7 @@
 #include "sketch.h"
 
 static const sky_mask_t *panes;
+static uint32_t departed = UINT32_MAX;
 
 static void sky(int x, int y, int w, int h, unsigned color) {
     int right = LV_MIN(ROOM_W, x + w), bottom = LV_MIN(SKY_H, y + h);
@@ -104,6 +105,13 @@ static void visitor(int t) {
     // Slow down to peek at the desks, then zip out over the last tower.
     int x = t < 97 ? 2 * t - 18 : t < 150 ? 176 + (t - 97) / 2 : 202 + 3 * (t - 150);
     int y = 56 + wave(t / 3) + (t >= 97 && t < 150 ? arc(9, t - 97, 53) : 0);
+    if (show.gag.kind == SIGNAL_HOME) {
+        // Continue an existing flyby, or peek out from behind the clock.
+        if (t < 0) { x = 197; y = 25; }
+        t = show.t;
+        show.pilot_x = x = lerp(x, 303, t, 18) + lerp(0, 116, t - 61, 16);
+        show.pilot_y = y = lerp(y, 56 + wave(t / 3), t, 8);
+    }
     sky(x - 11, y - 1, 23, 6, 0x191d4b);
     sky(x - 8, y - 6, 17, 8, 0x242453);
     sky(x - 6, y - 8, 13, 9, 0x93edff);
@@ -129,7 +137,8 @@ static void night_sky(uint32_t tick) {
         if (phase < 11) glint(stars[i][0], stars[i][1], phase < 3 || phase > 7 ? 1 : 2, 0xffd68e);
     }
     int t = (tick + 34) % 831;
-    if (t < 226) visitor(t);
+    if (show.gag.kind == SIGNAL_HOME) return;
+    if (t < 226 && departed != (tick + 34) / 831) visitor(t);
     int streak = t - (t < 510 ? 290 : 639);
     if (streak < 0 || streak > 25) return;
     // The shrinking tail clears the same window pane as its head.
@@ -181,5 +190,14 @@ void sky_draw(const sky_mask_t *skyline, int light, uint32_t tick) {
         int t = (tick + 73) % 916;
         if (t < 460) airship(t);
     } else night_sky(tick);
+    if (show.gag.kind == SIGNAL_HOME) {
+        uint32_t flight = (tick + 34) / 831;
+        int phase = (tick + 34) % 831;
+        bool passing = light == 2 && phase < 226 && flight != departed;
+        visitor(passing ? phase : -1);
+        // The scene freezes ambient time. Don't teleport the same craft
+        // back to its old position when it has just left the window.
+        if (passing && show.t >= 77) departed = flight;
+    }
     warm_lights(light, tick);
 }

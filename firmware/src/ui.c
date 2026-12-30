@@ -44,7 +44,8 @@ static lv_obj_t *c_vol, *c_mic, *c_volv, *c_micv, *c_briv, *c_np, *c_np2, *c_pla
 static uint32_t held, ctl_held, last_chart;  // hold windows so incoming data doesn't fight touches
 static int focus_left = -1;
 static struct {
-    int who, origin, tab, page, pages, token, selected;
+    int who, origin, seat, route, tab, page, pages, token, selected;
+    unsigned accent;
     uint32_t sent, received;
     bool ready;
     avatar_t av;
@@ -332,10 +333,11 @@ static void close_desk(bool notify) {
     if (notify) tx("{\"cmd\":\"threads\",\"a\":-1}");
 }
 static void request_threads(void) {
-    char b[90];
+    char b[90], route[24] = "";
     desk.sent = lv_tick_get();
-    snprintf(b, sizeof b, "{\"cmd\":\"threads\",\"a\":%d,\"tab\":%d,\"p\":%d,\"id\":%d}",
-             desk.who, desk.tab, desk.page, desk.token);
+    if (desk.route) snprintf(route, sizeof route, ",\"r\":%d", desk.route);
+    snprintf(b, sizeof b, "{\"cmd\":\"threads\",\"a\":%d,\"tab\":%d,\"p\":%d,\"id\":%d%s}",
+             desk.who, desk.tab, desk.page, desk.token, route);
     tx(b);
 }
 static void desk_footer(void) {
@@ -363,7 +365,7 @@ static void choose_threads(int tab, int page_no) {
     desk.ready = false;
     desk.token = (desk.token % 65535) + 1;
     for (int i = 0; i < 2; i++) {
-        lv_obj_set_style_bg_color(desk.tabs[i], H(i == tab ? ACC[desk.who] : C_BTN), 0);
+        lv_obj_set_style_bg_color(desk.tabs[i], H(i == tab ? desk.accent : C_BTN), 0);
         tint(lv_obj_get_child(desk.tabs[i], 0), i == tab ? C_BG : C_TEXT);
     }
     for (int i = 0; i < THREAD_ROWS; i++) show(desk.rows[i].box, false);
@@ -384,15 +386,23 @@ bool ui_inspect(int who) {
         }
         return true;
     }
-    if (!live || !have || !S.browse || who < 0 || who >= AI_COUNT || S.ai[who].off) return false;
+    if (!live || !have || !S.browse || who < 0 || who >= AI_COUNT) return false;
     if (desk.who < 0) desk.origin = office_visible() ? OFFICE_PAGE : cur_page;
+    const office_seat_t *seat = &S.seats[who];
+    bool split = desk.origin == OFFICE_PAGE && seat->route;
+    int provider = split ? seat->provider : who;
+    if (S.ai[provider].off) return false;
     office_close();
-    desk.who = who;
-    desk.av.who = who;
-    desk.av.mood = S.ai[who].mood;
+    desk.seat = who;
+    desk.who = provider;
+    desk.route = split ? seat->route : 0;
+    desk.av.who = provider;
+    desk.av.role = split ? avatar_role(seat->name) : REGULAR;
+    desk.av.mood = split ? seat->mood : S.ai[provider].mood;
     desk.av.frame = 7;
     avatar_draw(&desk.av);
-    set(desk.name, NAME[who]); tint(desk.name, ACC[who]);
+    desk.accent = desk.av.role ? role_accent(desk.av.role) : ACC[provider];
+    set(desk.name, desk.av.role ? seat->name : NAME[provider]); tint(desk.name, desk.accent);
     show(body, false);
     show(desk.panel, true);
     lv_display_trigger_activity(lv_display_get_default());
@@ -418,7 +428,7 @@ static void expand_thread(lv_event_t *e) {
     desk.selected = index;
     desk.expanded = S.view.rows[index];
     set(desk.full_project, desk.expanded.project);
-    tint(desk.full_project, ACC[desk.who]);
+    tint(desk.full_project, desk.accent);
     set(desk.full_title, desk.expanded.title);
     update_desk();
 }
@@ -428,9 +438,12 @@ static void thread_age(char *buf, size_t len, const thread_row_t *r) {
 }
 static void update_desk(void) {
     if (desk.who < 0) return;
-    if (!S.browse || S.ai[desk.who].off) { ui_inspect(-1); return; }
+    const office_seat_t *seat = &S.seats[desk.seat];
+    // A desk can be reclaimed even while an expanded thread is open.
+    if (!S.browse || S.ai[desk.who].off ||
+        (desk.origin == OFFICE_PAGE && desk.route != seat->route)) { ui_inspect(-1); return; }
     const thread_page_t *v = &S.view;
-    desk.av.mood = S.ai[desk.who].mood;
+    desk.av.mood = desk.route ? seat->mood : S.ai[desk.who].mood;
     if (v->agent != desk.who || v->tab != desk.tab || v->token != desk.token) return;
     desk.received = lv_tick_get();
     desk.ready = true;
@@ -442,7 +455,7 @@ static void update_desk(void) {
         snprintf(b, sizeof b, "%d project%s  ·  %d thread%s", v->projects, v->projects == 1 ? "" : "s",
                  count, count == 1 ? "" : "s");
     else if (count) snprintf(b, sizeof b, "%d thread%s", count, count == 1 ? "" : "s");
-    else snprintf(b, sizeof b, "%s", S.ai[desk.who].status);
+    else snprintf(b, sizeof b, "%s", desk.route ? seat->status : S.ai[desk.who].status);
     set(desk.summary, b);
     show(desk.empty, !count);
     if (!count) {

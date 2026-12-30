@@ -146,16 +146,45 @@ void hand(int who, int x, int y, int u, int v, int bend) {
     static const unsigned fill[] = {0xff823e, 0xaccfe1, 0xb592ff};
     static const unsigned light[] = {0xffca77, 0xedfffc, 0xf7b8ff};
     int dx = u - x, dy = v - y, n = LV_MAX(1, LV_MAX(abs(dx), abs(dy)));
-    for (int i = 0; i <= n; i += 2) {
-        int a = x + dx * i / n, b = y + dy * i / n - arc(bend, i, n);
-        if (who == JELLY) b += wave(i / 3 + show.t) * LV_MIN(10, LV_MIN(i, n - i)) / 10;
-        bool joint = who == BOT && i % 10 < 4;
-        paint(a - 1, b - (joint ? 6 : 4), 3, joint ? 13 : 10, INK);
-        paint(a - 1, b - 3, 3, 8, shade[who]);
-        paint(a - 1, b - 3, 3, 5, joint ? 0x537891 : fill[who]);
-        paint(a - 1, b - 3, 3, 1, light[who]);
-        if (who == JELLY && i % 8 == 0) paint(a - 1, b + 2, 3, 2, PINK);
+    if (show.body[who].av->role) {
+        // A borrowed desk doesn't lend its owner's tentacles or metal arms.
+        unsigned sleeve = role_accent(show.body[who].av->role);
+        stroke(x, y, u, v, 9, INK);
+        stroke(x, y, u, v, 6, sleeve);
+        disc(u, v, 7, INK);
+        disc(u, v, 5, sleeve);
+        disc(u - 1, v - 2, 2, CREAM);
+        return;
     }
+    if (show.gag.kind >= KEYBOARD_CAT && abs(dy) > abs(dx)) {
+        for (int j = 0; j < 3; j++)
+            for (int i = 0; i <= n; i++) {
+                int a = x + dx * i / n - arc(bend, i, n);
+                if (who == JELLY) a += wave(i / 4 + show.t) * LV_MIN(10, LV_MIN(i, n - i)) / 11;
+                int b = y + dy * i / n;
+                int w = who == JELLY ? 6 - 3 * i / n : 5;
+                if (j == 0) paint(a - w - 1, b, 2 * w + 3, 2, INK);
+                if (j == 1) {
+                    paint(a - w, b, 2 * w + 1, 1, shade[who]);
+                    paint(a - w + 2, b, 2 * w - 2, 1, fill[who]);
+                }
+                if (j == 2) {
+                    paint(a - w + 2, b, 2, 1, light[who]);
+                    if (who == JELLY && i % 7 < 3) paint(a + w - 2, b, 2, 1, PINK);
+                    if (who == BOT && i % 7 == 0) paint(a - w, b, 2 * w + 1, 1, 0x527a94);
+                }
+            }
+    } else
+        for (int i = 0; i <= n; i += 2) {
+            int a = x + dx * i / n, b = y + dy * i / n - arc(bend, i, n);
+            if (who == JELLY) b += wave(i / 3 + show.t) * LV_MIN(10, LV_MIN(i, n - i)) / 10;
+            bool joint = who == BOT && i % 10 < 4;
+            paint(a - 1, b - (joint ? 6 : 4), 3, joint ? 13 : 10, INK);
+            paint(a - 1, b - 3, 3, 8, shade[who]);
+            paint(a - 1, b - 3, 3, 5, joint ? 0x537891 : fill[who]);
+            paint(a - 1, b - 3, 3, 1, light[who]);
+            if (who == JELLY && i % 8 == 0) paint(a - 1, b + 2, 3, 2, PINK);
+        }
     disc(u, v, 8, INK);
     disc(u, v, 6, shade[who]);
     disc(u, v - 1, 5, fill[who]);
@@ -306,7 +335,8 @@ void atmosphere(void) {
         }
     }
     shadow(119, 167, 11);
-    if (show.gag.kind != COFFEE && show.gag.kind != QUIT && !sipping()) coffee_cup(119, 159, show.frame % 15);
+    if (show.gag.kind != COFFEE && show.gag.kind != COFFEE_TRUCE && show.gag.kind != QUIT && !sipping())
+        coffee_cup(119, 159, show.frame % 15);
 }
 
 bool sketch_smooth(prank_t p, int t) {
@@ -337,14 +367,53 @@ bool sketch_smooth(prank_t p, int t) {
         return false;
     }
 }
-void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent) {
+role_t preview_role(int preview, int column) {
+    static const role_t roles[][PREVIEW_COLS] = {{SONNET, OPUS, FABLE, VISITOR}, {NEON, CARBON, ASTRA, SOL}};
+    return roles[preview - 1][column];
+}
+
+// A temporary cast list above the desks. It uses the same scratch tile
+// as the workers, without adding any jobs, values or touch destinations.
+static void guest_window(int preview, uint32_t frame) {
+    paint(0, 0, ROOM_W, 87, 1 == preview ? 0x241e3b : 0x18253d);
+    paint(0, 0, ROOM_W, 18, 0x17152d);
+    paint(0, 18, ROOM_W, 1, 0x895761);
+    paint(0, 86, ROOM_W, 1, 0xffb76c);
+    paint(0, 87, ROOM_W, 2, 0x422037);
+    paint(5, 2, 52, 14, 0x473453);
+    paint(343, 2, 52, 14, 0x473453);
+    for (int i = 0; i < PREVIEW_COLS; i++) {
+        int x = 50 + 100 * i;
+        avatar_t av = {.role = preview_role(preview, i), .frame = frame + 7 * i, .mood = MOOD_WORKING,
+                       .bg = UINT32_MAX};
+        unsigned color = role_accent(av.role);
+        if (i) paint(x - 50, 24, 1, 57, 0x514163);
+        shadow(x, 72, 23);
+        int phase = (frame + i * 13) % 39;
+        if (phase < 10) star(x + (i & 1 ? 32 : -32), 36, phase < 5 ? 2 : 1, color);
+        const avatar_tile_t *tile = avatar_tile(&av);
+        for (int j = 0; j < AV_H; j++)
+            for (int k = 0; k < AV_W; k++) {
+                uint32_t pixel = tile->data[j][k];
+                if (pixel != UINT32_MAX) paint(x - AV_W + k * 2, 21 + j * 2, 2, 2, pixel);
+            }
+    }
+}
+
+void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent, int preview) {
     show = (sketch_t){.gag = p, .t = beat, .sub = beat * 2 + half, .frame = frame, .absent = absent};
     for (int i = 0; i < AI_COUNT; i++) {
         show.body[i].av = &actors[i];
         actors[i].frame = frame + 11 * i + 1;
-        act(i, p.cast & SEAT(i) ? POSE_FOCUS : POSE_NORMAL, i == JELLY ? -1 : 1, beat, 0, 0);
+        bool posing = p.kind < GAG_COUNT && (p.cast & SEAT(i));
+        act(i, posing ? POSE_FOCUS : POSE_NORMAL, i == JELLY ? -1 : 1, beat, 0, 0);
     }
     switch (p.kind) {
+    case KEYBOARD_CAT:
+    case COFFEE_TRUCE:
+    case SIGNAL_HOME:
+        story_sketch();
+        break;
     case QUIET: {
         bool sip = sipping();
         int k = (frame + 29) % 107;
@@ -374,5 +443,6 @@ void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[
         break;
     }
     if (p.payback && beat < 8) emote(p.from, PORTRAIT, beat);
+    if (preview) guest_window(preview, frame);
     stage_present();
 }

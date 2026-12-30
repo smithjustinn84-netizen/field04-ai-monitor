@@ -354,6 +354,106 @@ def session_order(chat):
     return PRIORITY[chat["m"]], -chat["at"]
 
 
+def activity(chats):
+    """Priority, status and context always refer to the same set of threads."""
+    first = min(chats, key=session_order)
+    count = sum(s["m"] == WORKING for s in chats)
+    status = {WORKING: f"{count} working" if count > 1 else "Working",
+              WAITING: "Your turn", FINISHED: "Finished", ASLEEP: "Asleep"}.get(
+                  first["m"], "Idle " + ago(time.time() - first["at"]))
+    used = round(first["ctx"] / 1000) if first["ctx"] >= 0 else -1
+    window = (round(first["win"] / 1000) or -1) if used >= 0 else -1
+    return {"m": first["m"], "s": status, "c": used, "w": window}
+
+
+def model_name(chat):
+    """One desk per named family. A client name or an effort level isn't a model."""
+    label = clean(chat.get("model"), 96)
+    if not label or any(c in label for c in "<>/\\:"):
+        return ""
+    label = re.sub(r"\s*\((?:minimal|low|medium|high|extra high|xhigh|max|thinking|fast)\)$", "", label, flags=re.I)
+    if not re.search(r"[a-z]", label, re.I) or label.lower() in {
+            "claude", "claude code", "claude desktop", "codex", "chatgpt", "gemini", "antigravity",
+            "antigravity cli", "auto", "default", "unknown", "model", "none", "null", "unavailable"}:
+        return ""
+    # Match whole words, e.g. GPT-6.3 Astra. Keep new models' own names
+    # so future releases get a visitor badge without a firmware update.
+    family = re.search(r"\b(sonnet|opus|fable|haiku|astra|sol|luna|terra|neon|carbon|helium|hydrogen|argon)\b",
+                       label, re.I)
+    if family:
+        return family[1].title()
+    label = re.sub(r"^Gemini[ -]+", "", label, flags=re.I)
+    if re.fullmatch(r"[\d.]+[ -]+flash[ -]+lite", label, re.I):
+        return "Flash Lite"
+    return label
+
+
+class OfficeSeats:
+    """Ephemeral display routes. Never change the provider sessions, app targets or alerts."""
+    def __init__(self):
+        self.primary, self.previous = {}, {}
+        self.serial = uuid.uuid4().int & 0x7fffffff
+
+    def arrange(self, columns, sessions):
+        free = [i for i, col in enumerate(columns) if col.get("off") or col["m"] == ASLEEP]
+        free.sort(key=lambda i: not columns[i].get("off"))
+        candidates, labels = [], {}
+        for agent, chats in enumerate(sessions):
+            names = {}
+            for chat in sorted(chats, key=session_order):
+                if chat["m"] not in (WAITING, WORKING):
+                    continue
+                label = model_name(chat)
+                if label:
+                    key = label.casefold()
+                    labels[agent, key] = label
+                    names.setdefault(key, session_order(chat))
+            # A burst of activity in another thread mustn't swap the characters.
+            if self.primary.get(agent) not in names:
+                self.primary[agent] = next(iter(names), None)
+            candidates.extend((order, agent, key) for key, order in names.items() if key != self.primary[agent])
+
+        # First retain guests still entitled to the same physical seat.
+        assigned = {}
+        remaining = {(agent, key) for _, agent, key in candidates}
+        for i, (owner, group, _) in self.previous.items():
+            if i in free and (owner, group) in remaining:
+                assigned[i] = owner, group
+                remaining.remove((owner, group))
+                free.remove(i)
+        for _, agent, group in sorted(candidates):
+            if free and (agent, group) in remaining:
+                assigned[free.pop(0)] = agent, group
+
+        # Unnamed work and overflow always stay at home. Use the regular
+        # provider portrait when that desk represents more than one family.
+        guests = {pair: i for i, pair in assigned.items()}
+        for owner, _ in guests:
+            assigned[owner] = owner, None
+        groups = {i: [] for i in assigned}
+        for agent in {a for a, _ in guests}:
+            for chat in sessions[agent]:
+                i = guests.get((agent, model_name(chat).casefold()), agent)
+                groups[i].append(chat)
+        seats, routes = [], {}
+        for i, (owner, group) in sorted(assigned.items()):
+            chats = groups[i]
+            active = {model_name(s).casefold() for s in chats if s["m"] in (WAITING, WORKING)}
+            name = labels.get((owner, next(iter(active))), "") if len(active) == 1 else ""
+            # Bind a tap to this grouping, never just to a reusable desk number.
+            identity = group if i != owner else tuple(sorted(active))
+            old = self.previous.get(i)
+            if old and old[:2] == (owner, identity):
+                route = old[2]
+            else:
+                self.serial = self.serial % 0x7fffffff + 1
+                route = self.serial
+            routes[i] = owner, identity, route
+            seats.append({"i": i, "a": owner, "r": route, "n": clean(name, 23), **activity(chats)})
+        self.previous = routes
+        return seats, guests
+
+
 def folder(path):
     """Only the last component of a workspace path is suitable for the display."""
     path = str(path or "").rstrip("/\\")
@@ -407,7 +507,7 @@ def thread_page(chats, request, now):
         if not title or duplicates[project, title] > 1:
             tag = hashlib.sha256(str(s["id"]).encode()).hexdigest()[:5].upper()
             title = clean(f"{tag} · {title}", 128) if title else f"Untitled thread · {tag}"
-        source = clean(s.get("source"), 16)
+        source = clean(s.get("source"), 31)
         # A process-local tag keeps an expanded row attached to its thread when
         # two titles match. It cannot be used for navigation or host commands.
         rows.append({"key": hash(s["id"]) & 0x7fffffff,
@@ -648,6 +748,12 @@ class Claude:
                 txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
                 r["end"] = None
                 working = not txt.startswith(("[Request interrupted", "<local-command", "<command-name"))
+                is_result = isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in c)
+                if working and not is_result:
+                    # A fresh prompt can switch models. Wait for its assistant
+                    # metadata before assigning it the previous turn's desk.
+                    r["model"], r["ctx"] = "Claude", -1
+                    r["app"] = d.get("entrypoint") == "claude-desktop"
             elif t == "assistant":
                 m = d.get("message") or {}
                 if working is None:
@@ -657,6 +763,10 @@ class Claude:
                     done = m.get("stop_reason") in ("end_turn", "stop_sequence") and not d.get("isApiErrorMessage")
                     r["end"] = "ask" if asks else "done" if done else None
                 u = m.get("usage")
+                if "model" not in r and m.get("model") and m.get("model") != "<synthetic>":
+                    r["model"], r["app"] = m["model"], d.get("entrypoint") == "claude-desktop"
+                    if not u and working:
+                        r["ctx"] = -1
                 if u and "ctx" not in r and m.get("model") != "<synthetic>":
                     # A turn can hold several steps whose counts are added up; the last one is the real context size.
                     u = next((i for i in reversed(u.get("iterations") or []) if i.get("type") == "message"), u)
@@ -793,7 +903,10 @@ class Codex:
                 if not r["working"] or "at" not in r:
                     r["at"] = self.marker_time(d)
             elif t == "turn_context" and "model" not in r:
-                r["model"] = p.get("model")
+                # Do not use an earlier turn's model while the current one
+                # is still starting, even when both contexts are in the tail.
+                if not r["working"] or (r.get("turn") and p.get("turn_id") == r["turn"]):
+                    r["model"], r["model_turn"] = p.get("model"), p.get("turn_id")
             elif t == "token_count":
                 info = p.get("info") or {}
                 used = (info.get("last_token_usage") or {}).get("total_tokens")
@@ -806,11 +919,16 @@ class Codex:
                 break
         return r
 
-    def older_marker(self, path):
-        """A large image or tool result can push the real turn boundary out of the tail."""
+    def older_marker(self, path, s, indexed_turn=None):
+        """A large tool result can push both the marker and model out of the tail.
+
+        For an indexed turn, only look for its explicit model and bound the
+        extra read. Otherwise use the same scan that recovers the real marker.
+        """
         with open(path, "rb") as f:
             pos, carry = f.seek(0, 2), b""
-            while pos:
+            limit = max(0, pos - 16_000_000) if indexed_turn else 0
+            while pos > limit:
                 n = min(256 * 1024, pos)
                 pos -= n
                 f.seek(pos)
@@ -818,12 +936,21 @@ class Codex:
                 lines[-1] += carry
                 carry = lines[0][:self.TAIL] if pos else b""
                 for line in reversed(lines[1:] if pos else lines):
-                    if b'"event_msg"' not in line:
+                    if b'"event_msg"' not in line and b'"turn_context"' not in line:
                         continue
                     try:
                         d = json.loads(line)
-                        kind = (d.get("payload") or {}).get("type")
+                        p = d.get("payload") or {}
+                        kind = p.get("type")
+                        if d.get("type") == "turn_context" and "model" not in s:
+                            if indexed_turn and p.get("turn_id") != indexed_turn:
+                                return None, 0
+                            s["model"], s["model_turn"] = p.get("model"), p.get("turn_id")
+                            if indexed_turn:
+                                return None, 0
                         if d.get("type") == "event_msg" and kind in self.MARKERS and self.marker_time(d):
+                            if not indexed_turn:
+                                s["turn"] = p.get("turn_id")
                             return kind, self.marker_time(d)
                     except (ValueError, AttributeError, TypeError):
                         continue
@@ -856,12 +983,15 @@ class Codex:
         if turn:
             _, status, start, finish = turn
             if status == "inProgress":
+                if turn[0] and "model" not in s and size > self.TAIL and s.get("checked_model") != turn[0]:
+                    self.older_marker(path, s, turn[0])
+                    s["checked_model"] = turn[0]
                 return max(at, start or 0), True, None
             if status in ("completed", "failed", "interrupted"):
                 return finish or at or start or 0, False, "done" if status == "completed" else None
         if s["working"] is None and size > self.TAIL:
             if "older" not in s:
-                s["older"] = self.older_marker(path)
+                s["older"] = self.older_marker(path, s)
             kind, marker_at = s["older"]
             if marker_at and (kind != "task_started" or not at):
                 at = marker_at
@@ -940,7 +1070,11 @@ class Codex:
                             writers = open_session_files({"codex"}, ".codex/sessions")
                         if writers.get(os.path.normcase(path), float("inf")) <= at + 1:
                             mood = WORKING
-                    model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
+                    turn_id = turn[0] if turn else s.get("turn")
+                    label = s.get("model")
+                    if working and turn_id and s.get("model_turn") and s["model_turn"] != turn_id:
+                        label = None
+                    model = re.sub(r"^Gpt", "GPT", (label or "Codex").replace("-", " ").title())
                     cid = s["id"]
                     if cid in out and (at, not working) <= (out[cid]["at"], not out[cid]["busy"]):
                         continue
@@ -1023,6 +1157,7 @@ class Gemini:
         self.running, self.finished, self.latest = {}, {}, {}
         self.workspaces = {}
         self.rows, self.key, self.limits, self.read_at, self.cache = [], None, {}, 0, {}
+        self.checked, self.scan_number = {}, 0
 
     def chat_dbs(self, cid):
         if not re.fullmatch(r"[\w-]+", cid):
@@ -1046,8 +1181,13 @@ class Gemini:
                 for path, v in proto(row[0]) if row else []:
                     got.setdefault(path, v)
                 used, win, name = got.get((1, 9, 10, 1)), got.get((1, 9, 10, 4)), got.get((1, 21), b"")
+                # A model label can arrive before the token counters.
+                if isinstance(name, bytes):
+                    label = re.sub(r"^Gemini ", "", name.decode("utf-8", "ignore"))
+                    if label and len(label) <= 96 and label.isprintable():
+                        res = (-1, 0, label)
                 if isinstance(used, int) and isinstance(win, int) and 0 < used <= win and 8000 <= win <= 20_000_000:
-                    res = (used, win, re.sub(r"^Gemini ", "", name.decode("utf-8", "ignore")) or "Antigravity")
+                    res = (used, win, res[2])
             except (sqlite3.Error, ValueError, IndexError, AttributeError, OSError, TypeError):
                 pass
             self.cache[cid] = (key, res)
@@ -1157,10 +1297,21 @@ class Gemini:
                         "project": project, "thread": title, "source": source,
                         "ctx": -1, "win": 0, "model": "Antigravity", "t": title or "Antigravity chat", "u": "", "steps": steps})
         self.running, self.finished = running, finished
-        # Count and track every root, but only open chat databases for rows
-        # that can appear on the board or supply the avatar's context meter.
-        for s in sorted(out, key=session_order)[:7]:
-            s["ctx"], s["win"], s["model"] = self.context(s["id"])
+        # Keep the seven-database budget. Always refresh the priority thread,
+        # then rotate through other active roots, even beyond the Sessions page.
+        ordered = sorted(out, key=session_order)
+        targets = [s for i, s in enumerate(ordered) if i < 7 or s["m"] in (WORKING, WAITING)]
+        self.scan_number += 1
+        queue = targets[:1] + sorted(targets[1:], key=lambda s: self.checked.get(s["id"], 0))
+        refresh = {s["id"] for s in queue[:7]}
+        self.checked = {s["id"]: self.scan_number if s["id"] in refresh else self.checked.get(s["id"], 0)
+                        for s in targets}
+        for s in targets:
+            cid = s["id"]
+            if cid in refresh:
+                s["ctx"], s["win"], s["model"] = self.context(cid)
+            elif cid in self.cache:
+                s["ctx"], s["win"], s["model"] = self.cache[cid][1]
             s["u"] = f"{s['model']} \u00b7 {s['steps']} steps"
         self.cache = {s["id"]: self.cache[s["id"]] for s in out if s["id"] in self.cache}
         return sorted(out, key=lambda s: -s["at"])
@@ -1234,6 +1385,7 @@ class Alerts:
 class AI:
     def __init__(self):
         self.alerts = Alerts()
+        self.office = OfficeSeats()
         self.desktop = ClaudeDesktop() if MAC else None
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
         self.lock = threading.Lock()
@@ -1290,14 +1442,8 @@ class AI:
             d = {"m": ASLEEP, "s": "No recent chats", "md": "", "c": -1, "w": -1, "n": "context not\navailable" if ss else "no recent\nchats"}
             if ss:
                 s = min(ss, key=session_order)
-                count = sum(chat["m"] == WORKING for chat in ss)
-                d["m"] = s["m"]
-                d["s"] = {WORKING: f"{count} working" if count > 1 else "Working",
-                          WAITING: "Your turn", FINISHED: "Finished", ASLEEP: "Asleep"}.get(
-                              s["m"], "Idle " + ago(time.time() - s["at"]))
+                d.update(activity(ss))
                 d["md"] = clean(s["model"], 23)
-                if s["ctx"] >= 0:
-                    d["c"], d["w"] = round(s["ctx"] / 1000), round(s["win"] / 1000) or -1
             if i == 0 and limited and d["m"] in (IDLE, ASLEEP):
                 d["s"] = "Code idle " + ago(time.time() - s["at"]) if ss and d["m"] == IDLE else "Code only"
             for k in ("h5", "wk"):
@@ -1309,16 +1455,31 @@ class AI:
                 "g": ago(time.time() - s["at"])} for s in rows]
         with self.lock:
             self.shown = rows
+            seats, guests = self.office.arrange(cols, all_ss)
         al = self.alerts.current()
         result = {"ai": cols, "ses": ses, "browse": 1}
+        if seats:
+            result["seats"] = seats
         if al:
             result["al"] = al
         if request:
             who = request[0]
             chats = all_ss[who]
-            if who == 0 and self.desktop and not request[1]:
+            seat = None
+            if len(request) == 5:
+                seat = next((d["i"] for d in seats if d["a"] == who and d["r"] == request[4]), None)
+                if seat is None:
+                    return result  # Stale tap. Don't send a different occupant's names.
+            if who == 0 and self.desktop and not request[1] and seat in (None, who):
+                # Match the sidebar against *all* Code threads before filtering.
                 chats = self.desktop.details(chats, time.time())
-            result["view"] = thread_page(chats, request, time.time())
+            multiple = len({model_name(s).casefold() for s in chats if model_name(s)}) > 1
+            if seat is not None:
+                chats = [s for s in chats if guests.get((who, model_name(s).casefold()), who) == seat]
+            if multiple:
+                chats = [dict(s, source=" · ".join(filter(None, (s.get("model"), s.get("source")))))
+                         if model_name(s) else s for s in chats]
+            result["view"] = thread_page(chats, request[:4], time.time())
         return result
 
 
@@ -1745,6 +1906,10 @@ class Link:
             # A display request must never become a host command or enter the button log.
             values = tuple(m.get(key) for key in ("a", "tab", "p", "id"))
             who, tab, page, token = values
+            if "r" in m:
+                if type(m["r"]) is not int or not 1 <= m["r"] <= 0x7fffffff:
+                    return
+                values += (m["r"],)
             if type(who) is int and who == -1:
                 self.thread_request, self.dirty = None, True
             elif (all(type(x) is int for x in values) and 0 <= who < len(NAMES) and tab in (0, 1)

@@ -155,7 +155,17 @@ Desktop activity appears as a single **Claude Desktop** row in Sessions. If Clau
 
 Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap the center footer to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
 
-Starting with firmware 1.11, Claude's mugs, Codex's batteries and Gemini's flasks fill as usage rises. **CTX** shows the context used by the same chat as the AI card. If the window size is unknown, it shows the token count when available. **5 HR** and **WEEK** show the share of each limit used. Numbers turn amber at 75% and coral at 90%. **None** means no cap and **--** means no reading. Tap any meter to open that agent's threads.
+Starting with firmware 1.11, Claude's mugs, Codex's batteries and Gemini's flasks fill as usage rises. **CTX** shows the context used by the priority chat at that desk. If the window size is unknown, it shows the token count when available. **5 HR** and **WEEK** show the share of each limit used. Numbers turn amber at 75% and coral at 90%. **None** means no cap and **--** means no reading. Tap any meter to open that desk's threads.
+
+**Guest desks** need firmware 1.12 and a matching bridge. When one app has multiple identified model families working or waiting for input, an extra model can borrow an empty or sleeping desk. Idle and just-finished owners keep their places. An owner returning to activity immediately gets the desk back. The guest's work stays accessible through its own app. A thread list closes if its desk changes hands.
+
+Tap a model or its plaque to see its active and recent threads. Each guest has a separate context reading. **Shared** points to the app whose desk shows the account limits. The home desk keeps unassigned threads and uses the regular avatar if it represents several models. The AI and Sessions pages still group work by app.
+
+Sonnet, Opus, Fable, Neon, Carbon, Astra and Sol have individual animations. Other named models get a visitor robot with their own name on the plaque. The thread list also shows model details when several models are in use. Effort settings such as Neon (High) and Neon (Low) share a desk. A thread without a reliable model label, including Claude Desktop Chat and Projects, stays with its regular agent.
+
+**Hold the office clock** to preview all eight animated portraits above the live desks. Tap **Next** to change pages or **Done** to close. The preview closes on its own after 20 seconds.
+
+**Tap the clock** to cycle through the available stories. A kitten claims Codex's keyboard, Codex sends Claude coffee on a tiny cart, and Gemini trades hearts with a passing saucer. The stories also appear between pranks. The pilot visits automatically at night and can be called with the clock at any hour. Each scene needs its regular characters awake and available. The clock opens the guest preview if no story can play.
 
 Look out the window for swallows and a balloon by day, an airship at twilight and a tiny visitor among the shooting stars at night. The background pauses during pranks, alerts and pending questions.
 
@@ -163,7 +173,7 @@ With at least two agents working or idle, tap **Prank** for a surprise or **Toss
 
 On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet in the office. Claude will do almost anything for coffee. Codex can build a paper-plane launcher. Gemini can grab a cursor or put a coworker in a bubble. Some scenes need all three agents, and the disco ball only drops at night.
 
-Look for a tiny portrait before payback. The crew remembers who actually got hit, even if you leave the office. A catch earns no grudge. Scores fade after twelve other events, clear on reboot and never chain off a retaliation. Only working and idle agents participate. An alert or a pending question stops the action. The jokes never send commands or change agent status.
+Look for a tiny portrait before payback. The crew remembers who actually got hit, even if you leave the office. A catch earns no grudge. Scores fade after twelve other pranks, clear on reboot and never chain off a retaliation. Guest visits and friendly stories leave those scores alone. Only working and idle agents participate. An alert or a pending question stops the action. The jokes never send commands or change agent status.
 
 The office and dashboard share the same live state. **Your turn** means a recorded question or plan approval. It takes priority over work in another chat. A completed turn gets a **Finished** animation for 30 seconds. For Gemini, the bridge must see a running chat return to idle or report success. Known failures and cancellations don't trigger a finish.
 
@@ -263,7 +273,9 @@ Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app
 - `macos/build-status.sh` builds the optional Mac helper beside the bridge using Apple command line tools. Run `open -ng "./FIELD-04 Status.app" --args --request` once to request permission for a source checkout. The Mac installer build includes this helper automatically.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests concurrent agent activity, alerts, night dimming, Bluetooth and updates with a stand-in board. Run `pio run` in `firmware/` once first.
-- `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for every scene and a reproducible revenge sequence. The simulator also checks randomized scheduling, grudge expiry, touch controls, interruption and frame cleanup.
+- Run `firmware/sim/preview.sh OUT` after building the firmware to render each page and test touches, all six throw directions, scheduling, grudge expiry, alerts, seat handoffs and frame cleanup.
+- With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for every prank and a reproducible revenge sequence.
+- Use `FIELD04_GUESTS=1 firmware/sim/preview.sh OUT` to also record the guest handoffs, preview and three stories as 800 × 480 RGB565LE streams at 55 ms per frame. These use fictional projects.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).
 - `install.sh`: the one-line install, which downloads the latest release.

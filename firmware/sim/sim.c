@@ -63,6 +63,7 @@ static void motion(state_t s) {
 #include "check_pranks.h"
 #include "check_threads.h"
 #include "check_meters.h"
+#include "check_guests.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -160,6 +161,9 @@ static void office_demo(state_t s) {
     check_threads(s);
     check_meters(s);
     check_sky(s);
+    check_guest_desks();
+    check_gallery();
+    check_stories();
     lv_indev_delete(in);
 }
 static void check_room_coverage(void) {
@@ -168,8 +172,8 @@ static void check_room_coverage(void) {
     for (int light = 0; light < 3; light++) for (int off = 0; off < 8; off++) {
         memset(first, 0, sizeof first);
         memset(second, 0xa5, sizeof second);
-        room_paint(first, light, off, NULL);
-        room_paint(second, light, off, NULL);
+        room_paint(first, light, off, 0, NULL);
+        room_paint(second, light, off, 0, NULL);
         assert(!memcmp(first, second, sizeof first));
     }
 }

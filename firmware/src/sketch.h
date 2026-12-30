@@ -14,6 +14,7 @@ typedef struct {
 typedef struct {
     prank_t gag;
     int t, sub, absent;
+    int pilot_x, pilot_y; // The masked saucer and its foreground hearts share a position.
     uint32_t frame;
     player_t body[AI_COUNT];
 } sketch_t;
@@ -43,3 +44,5 @@ void shadow(int x, int y, int w);
 void desk_sketch(void);
 void group_sketch(void);
 void plane_sketch(void);
+
+void story_sketch(void);

@@ -1,12 +1,15 @@
 #include "mischief.h"
 
-const cue_t cues[GAG_COUNT] = {
+const cue_t cues[SCENE_COUNT] = {
     [QUIET] = {"Toss plane", 0, 0},       [PLANE] = {"Air mail", 43, 26},     [COFFEE] = {"Coffee thief", 52, 16},
     [FISHING] = {"Gone fishing", 55, 17}, [LASER] = {"Red dot", 52, 24},      [BUBBLE] = {"Bubble trap", 54, 17},
     [NOTE] = {"Sticky note", 50, 18},     [SNACK] = {"Cookie thief", 52, 18}, [UNPLUG] = {"Unplugged", 55, 18},
     [TICKLE] = {"Achoo!", 55, 20},        [WAR] = {"Paper war", 76, 20},      [BOSS] = {"On break", 52, 25},
     [RAVE] = {"Night shift", 69, 16},     [COPIER] = {"Photocopy", 62, 28},   [PLOT] = {"In cahoots", 58, 39},
     [QUIT] = {"I quit!", 72, 18},         [LAUNCHER] = {"Payback!", 80, 39},
+    [KEYBOARD_CAT] = {"Keyboard cat", 78, -1},
+    [COFFEE_TRUCE] = {"Coffee truce", 82, -1},
+    [SIGNAL_HOME] = {"Signal from home", 82, -1},
 };
 int prank_impact(prank_t p) {
     return p.kind == PLANE && p.outcome == DUCK ? 35 : cues[p.kind].impact;
@@ -40,7 +43,21 @@ static prank_t pair(gag_t kind, int from, int to) {
 static const int fox = AI_CLAUDE, bot = AI_CODEX, alien = AI_GEMINI;
 
 bool can_play(prank_t p, int eligible, bool night) {
-    return p.kind != QUIET && (eligible & p.cast) == p.cast && (p.kind != RAVE || night);
+    if (!p.cast || (eligible & p.cast) != p.cast) return false;
+    if (p.kind == KEYBOARD_CAT) return p.cast & SEAT(bot);
+    if (p.kind == COFFEE_TRUCE) return (p.cast & SEAT(bot)) && (p.cast & SEAT(fox));
+    if (p.kind == SIGNAL_HOME) return p.cast & SEAT(alien);
+    return p.kind > QUIET && p.kind < GAG_COUNT && (p.kind != RAVE || night);
+}
+prank_t next_story(int regulars, bool night, gag_t after) {
+    // Supporting actors are optional. The pilot normally visits at night.
+    for (int i = 0; i < SCENE_COUNT - GAG_COUNT; i++) {
+        if (after < KEYBOARD_CAT || ++after == SCENE_COUNT) after = KEYBOARD_CAT;
+        if (after == SIGNAL_HOME && !night) continue;
+        prank_t p = {.kind = after, .cast = after == SIGNAL_HOME ? regulars & ~SEAT(fox) : regulars};
+        if (can_play(p, regulars, night)) return p;
+    }
+    return (prank_t){0};
 }
 static prank_t toss(mischief_t *m, int eligible) {
     // Draw a directed pair, excluding the last throw even with just two desks.
@@ -58,6 +75,27 @@ static prank_t toss(mischief_t *m, int eligible) {
         p.cast = eligible;
     } else if (chance >= 76)
         p.outcome = CATCH;
+    return p;
+}
+prank_t visiting_prank(mischief_t *m, int eligible, bool night, bool plane_only, gag_t previous) {
+    // Visitors can throw planes, dance and join the group jokes. No one
+    // inherits the desk owner's grudges or needs the owner's special props.
+    if (__builtin_popcount((unsigned)eligible) < 2) return (prank_t){0};
+    prank_t p = toss(m, eligible);
+    if (!plane_only) {
+        gag_t options[] = {PLANE, BOSS, RAVE, WAR, PLOT};
+        unsigned count = 0;
+        for (size_t i = 0; i < sizeof options / sizeof *options; i++) {
+            gag_t k = options[i];
+            if (k == previous || (k == RAVE && !night) || ((k == WAR || k == PLOT) && eligible != 7)) continue;
+            options[count++] = k;
+        }
+        p.kind = options[roll(m, count)];
+        if (p.kind != PLANE) {
+            p.cast = eligible;
+            p.outcome = BONK;
+        }
+    }
     return p;
 }
 static prank_t retaliation(mischief_t *m, int eligible) {
@@ -154,6 +192,7 @@ static void wronged(mischief_t *m, int victim, int culprit, gag_t cause) {
 }
 
 void remember_prank(mischief_t *m, prank_t p) {
+    if (p.kind >= GAG_COUNT) return;  // A friendly visit never spends or creates a grudge.
     m->last[2] = m->last[1];
     m->last[1] = m->last[0];
     m->last[0] = p.kind;

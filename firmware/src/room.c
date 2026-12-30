@@ -234,7 +234,7 @@ static void monitor(int x, int y) {
         box(a + 4, y - 25 + j * 3, 4 + rnd(7), 1, j % 2 ? 0x86daeb : 0x63f5c1);
     }
 }
-static void desk(int absent) {
+static void desk(int absent, int guests) {
     // One worn oak workbench with a recessed instrument panel at each seat.
     box(0, 151, 400, 89, ink);
     band(152, 23, 0x964033, 0xdb8550);
@@ -270,9 +270,11 @@ static void desk(int absent) {
         } else {
             for (int k = 0; k < METER_COUNT; k++) {
                 int cx = METER_X(i, k);
-                box(cx - 19, 196, 38, 20, 0x201d34);
-                box(cx - 19, 196, 38, 1, 0x35304a);
+                bool shared = (guests & (1 << i)) && k == FIVE_HOUR_SLOT;
+                box(cx - 19, 196, shared ? 78 : 38, 20, 0x201d34);
+                box(cx - 19, 196, shared ? 78 : 38, 1, 0x35304a);
                 if (k) box(cx - 20, 197, 1, 18, 0x4e3443);
+                if (shared) break;
             }
         }
     }
@@ -296,14 +298,14 @@ static void desk(int absent) {
     disc(376, 135, 5, 0xe696bc);
     for (int i = -11; i <= 11; i++) box(378 + i, 137 - i / 3, 1, 2, 0xffc677);
 }
-void room_paint(uint16_t *pixels, int lighting, int absent, sky_mask_t *sky) {
+void room_paint(uint16_t *pixels, int lighting, int absent, int guests, sky_mask_t *sky) {
     art = pixels;
     seed = 42;
     // Clear gaps between buildings, including on the first PSRAM allocation.
     box(0, 0, ROOM_W, ROOM_H, ink);
     skyline(lighting, sky);
     window();
-    desk(absent);
+    desk(absent, guests);
     cutouts = NULL;
 }
 
