@@ -12,14 +12,14 @@
 #include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.9"
+#define FW "field04-ai 1.10"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
 static SemaphoreHandle_t vsync, txLock, stLock;
 static state_t shared;
 static volatile bool fresh, wantShot;
-static volatile int wantPage = -1, wantPlay;
+static volatile int wantPage = -1, wantPlay, wantDesk = -2;
 static volatile uint32_t lastRx;
 static char toastMsg[64]; static bool toastOk; static volatile bool toastNew;
 static bool lit = true, manualSleep = false;
@@ -132,6 +132,22 @@ static void apply(JsonDocument &j) {
     dim = constrain((int)(j["dim"] | 100), 0, 100);
     JsonVariantConst l = j["al"];
     s.al_id = l["id"] | 0; s.al_ai = constrain((int)(l["a"] | 0), 0, AI_COUNT - 1); s.al_ask = l["k"] | 0; str(s.al_title, l["t"]);
+    s.browse = (j["browse"] | 0) == 1;
+    JsonVariantConst view = j["view"];
+    thread_page_t &v = s.view;
+    v.token = view["id"] | 0; v.agent = view["a"] | -1; v.tab = view["tab"] | -1;
+    v.page = constrain((int)(view["p"] | 0), 0, 65535);
+    v.active = constrain((int)(view["active"] | 0), 0, 262144);
+    v.recent = constrain((int)(view["recent"] | 0), 0, 262144);
+    v.projects = constrain((int)(view["projects"] | 0), 0, 262144);
+    v.count = 0;
+    for (JsonVariantConst r : view["rows"].as<JsonArrayConst>()) {
+        if (v.count >= THREAD_ROWS) break;
+        thread_row_t &row = v.rows[v.count++];
+        row.key = r["key"] | 0;
+        row.mood = constrain((int)(r["m"] | 0), 0, (int)MOOD_FINISHED);
+        str(row.project, r["p"]); str(row.title, r["t"]); str(row.source, r["src"]); str(row.age, r["g"]);
+    }
     xSemaphoreTake(stLock, portMAX_DELAY);
     shared = s; fresh = true;
     if (j["toast"].is<const char *>()) { str(toastMsg, j["toast"]); toastOk = j["ok"] | true; toastNew = true; }
@@ -159,6 +175,11 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
     }
     if (j["shot"] | false) wantShot = true;
     if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, OFFICE_PAGE);
+    // USB screen checks use the same handler as a tap. -1 returns to the source page.
+    if (!radio && j["officeDesk"].is<int>()) {
+        int who = j["officeDesk"];
+        if (who >= -1 && who < AI_COUNT) wantDesk = who;
+    }
     // USB can press either existing play control for a live screen check.
     if (!radio && j["officePlay"].is<const char *>()) {
         const char *play = j["officePlay"];
@@ -219,6 +240,8 @@ void setup() {
     lines(0x12); delay(10); lines(0x1A); delay(50);                            // reset the LCD, light still off
     touchInit();
     if (!displayInit()) for (;;) { ota_reject(); say("{\"evt\":\"error\",\"why\":\"display init failed\"}"); delay(2000); }
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < LV_MEM_SIZE)
+        for (;;) { ota_reject(); say("{\"evt\":\"error\",\"why\":\"no room for UI\"}"); delay(2000); }
     lv_init();
     lv_tick_set_cb([]() -> uint32_t { return millis(); });
     lv_display_t *d = lv_display_create(W, HGT);
@@ -230,8 +253,9 @@ void setup() {
     lv_refr_now(d);
     lit = false; backlight(true);
     radio_begin();
+    if (xTaskCreatePinnedToCore(rxTask, "rx", 12288, nullptr, 5, nullptr, 0) != pdPASS)
+        for (;;) { ota_reject(); say("{\"evt\":\"error\",\"why\":\"receiver init failed\"}"); delay(2000); }
     say("{\"evt\":\"boot\",\"fw\":\"" FW "\"}");
-    xTaskCreatePinnedToCore(rxTask, "rx", 12288, nullptr, 5, nullptr, 0);
 }
 void loop() {
     static state_t s; static uint32_t quiet;
@@ -258,6 +282,7 @@ void loop() {
     if (quiet && millis() - quiet > 6000) ui_link(false);
     if (quiet && millis() - max(quiet, (uint32_t)lastRx) > 10 * 60000UL) backlight(false);   // Mac asleep or bridge stopped
     if (wantPage >= 0) { ui_show(wantPage); wantPage = -1; }
+    if (wantDesk >= -1) { int who = wantDesk; wantDesk = -2; ui_inspect(who); }
     if (wantPlay) { office_play(wantPlay == 2); wantPlay = 0; }
     if (wantShot) { wantShot = false; sendShot(); }
     uint32_t w = lv_timer_handler();

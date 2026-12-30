@@ -43,6 +43,17 @@ static meter_t m_mem, m_dsk, m_bat;
 static lv_obj_t *c_vol, *c_mic, *c_volv, *c_micv, *c_briv, *c_np, *c_np2, *c_play, *b_mute, *b_mm, *b_caf, *b_focus;
 static uint32_t held, ctl_held, last_chart;  // hold windows so incoming data doesn't fight touches
 static int focus_left = -1;
+static struct {
+    int who, origin, tab, page, pages, token, selected;
+    uint32_t sent, received;
+    bool ready;
+    avatar_t av;
+    lv_obj_t *panel, *name, *summary, *tabs[2], *back, *prev, *next, *page_no;
+    lv_obj_t *empty, *hint, *focus, *full_project, *full_title, *full_status;
+    struct { lv_obj_t *box, *project, *title, *state, *age; } rows[THREAD_ROWS];
+    thread_row_t expanded;
+} desk = {.who = -1};
+static void close_desk(bool notify);
 
 static lv_color_t H(uint32_t c) { return lv_color_hex(c); }
 static uint32_t level(int pct, uint32_t normal) { return pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : normal; }
@@ -124,6 +135,21 @@ static void on_col(lv_event_t *e) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":
 static void on_row(lv_event_t *e) {
     int i = (intptr_t)lv_event_get_user_data(e);
     if (i < S.n_ses) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"open\",\"i\":%d}", i); tx(b); }
+}
+static void on_face(lv_event_t *e) {
+    int seat = (intptr_t)lv_event_get_user_data(e);
+    if (seat < AI_COUNT) {
+        if (!ui_inspect(seat)) on_col(e);
+    } else {
+        int i = seat - AI_COUNT;
+        if (i < S.n_ses && !ui_inspect(S.ses[i].ai)) {
+            char b[48]; snprintf(b, sizeof b, "{\"cmd\":\"open\",\"i\":%d}", i); tx(b);
+        }
+    }
+}
+static void clickable_face(avatar_t *av, int seat) {
+    lv_obj_add_flag(av->canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(av->canvas, on_face, LV_EVENT_CLICKED, (void *)(intptr_t)seat);
 }
 static void on_sys(lv_event_t *e) { send_sys(lv_event_get_user_data(e)); }
 static void on_cmd(lv_event_t *e) { tx(lv_event_get_user_data(e)); }
@@ -208,6 +234,7 @@ static void focus_tick(lv_timer_t *t) {
 }
 void ui_set_sleep_cb(void (*cb)(void)) { sleep_cb = cb; }
 void ui_show(int n) {
+    if (desk.who >= 0) close_desk(live);
     if (n == OFFICE_PAGE) {
         if (live && have && lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) office_open(&S);
         return;
@@ -289,6 +316,210 @@ static void activity(lv_obj_t *label, int mood, int who) {
     tint(label, waiting ? C_BG : mood == MOOD_FINISHED ? 0x70f5ba : mood == MOOD_WORKING ? ACC[who] : C_DIM);
 }
 
+// ---- one agent's projects and threads ----
+// The board holds just one page. A late reply to a previous tap can't replace
+// the page being read, including when the user switches agents very quickly.
+static const char *thread_state(int mood) {
+    return mood == MOOD_WORKING ? "Working" : mood == MOOD_WAITING ? "Your turn" :
+           mood == MOOD_FINISHED ? "Finished" : mood == MOOD_ASLEEP ? "Asleep" : "Idle";
+}
+static void close_desk(bool notify) {
+    if (desk.who < 0) return;
+    desk.who = -1;
+    show(desk.panel, false);
+    lv_display_trigger_activity(lv_display_get_default());
+    if (notify) tx("{\"cmd\":\"threads\",\"a\":-1}");
+}
+static void request_threads(void) {
+    char b[90];
+    desk.sent = lv_tick_get();
+    snprintf(b, sizeof b, "{\"cmd\":\"threads\",\"a\":%d,\"tab\":%d,\"p\":%d,\"id\":%d}",
+             desk.who, desk.tab, desk.page, desk.token);
+    tx(b);
+}
+static void desk_footer(void) {
+    bool expanded = desk.selected >= 0;
+    const char *back = expanded ? "<  Threads" : desk.origin == OFFICE_PAGE ? "<  Office" :
+                       desk.origin == 1 ? "<  Sessions" : "<  AI";
+    set(lv_obj_get_child(desk.back, 0), back);
+    show(desk.focus, expanded);
+    bool paging = desk.ready && !expanded && desk.pages > 1;
+    show(desk.prev, paging);
+    show(desk.next, paging);
+    show(desk.page_no, paging);
+    if (paging) {
+        char b[32];
+        snprintf(b, sizeof b, "%d of %d", desk.page + 1, desk.pages);
+        set(desk.page_no, b);
+        lv_obj_set_style_opa(desk.prev, desk.page ? 255 : 85, 0);
+        lv_obj_set_style_opa(desk.next, desk.page + 1 < desk.pages ? 255 : 85, 0);
+    }
+}
+static void choose_threads(int tab, int page_no) {
+    desk.tab = tab;
+    desk.page = page_no;
+    desk.selected = -1;
+    desk.ready = false;
+    desk.token = (desk.token % 65535) + 1;
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_bg_color(desk.tabs[i], H(i == tab ? ACC[desk.who] : C_BTN), 0);
+        tint(lv_obj_get_child(desk.tabs[i], 0), i == tab ? C_BG : C_TEXT);
+    }
+    for (int i = 0; i < THREAD_ROWS; i++) show(desk.rows[i].box, false);
+    set(desk.summary, "Projects and threads");
+    set(desk.empty, "Loading threads…");
+    set(desk.hint, "");
+    show(desk.empty, true);
+    desk_footer();
+    request_threads();
+}
+bool ui_inspect(int who) {
+    if (who == -1) {
+        if (desk.who < 0) return false;
+        close_desk(live);
+        if (desk.origin == OFFICE_PAGE && live && have) {
+            office_open(&S);
+            office_sync(&S, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
+        }
+        return true;
+    }
+    if (!live || !have || !S.browse || who < 0 || who >= AI_COUNT || S.ai[who].off) return false;
+    if (desk.who < 0) desk.origin = office_visible() ? OFFICE_PAGE : cur_page;
+    office_close();
+    desk.who = who;
+    desk.av.who = who;
+    desk.av.mood = S.ai[who].mood;
+    desk.av.frame = 7;
+    avatar_draw(&desk.av);
+    set(desk.name, NAME[who]); tint(desk.name, ACC[who]);
+    show(desk.panel, true);
+    lv_display_trigger_activity(lv_display_get_default());
+    choose_threads(0, 0);
+    return true;
+}
+static void on_desk(lv_event_t *e) {
+    int action = (intptr_t)lv_event_get_user_data(e);
+    if (action == -1) {
+        if (desk.selected < 0) ui_inspect(-1);
+        else { desk.selected = -1; desk_footer(); }
+    } else if (action == 0 || action == 1) {
+        if (action != desk.tab || desk.selected >= 0) choose_threads(action, 0);
+    } else if (desk.ready) {
+        int page_no = desk.page + (action == 2 ? -1 : 1);
+        if (page_no >= 0 && page_no < desk.pages) choose_threads(desk.tab, page_no);
+    }
+}
+static void update_desk(void);
+static void expand_thread(lv_event_t *e) {
+    int index = (intptr_t)lv_event_get_user_data(e);
+    if (!desk.ready || S.view.token != desk.token || index >= S.view.count) return;
+    desk.selected = index;
+    desk.expanded = S.view.rows[index];
+    set(desk.full_project, desk.expanded.project);
+    tint(desk.full_project, ACC[desk.who]);
+    set(desk.full_title, desk.expanded.title);
+    update_desk();
+}
+static void thread_age(char *buf, size_t len, const thread_row_t *r) {
+    if (!strcmp(r->age, "now")) snprintf(buf, len, "Just now");
+    else snprintf(buf, len, "%s ago", r->age);
+}
+static void update_desk(void) {
+    if (desk.who < 0) return;
+    if (!S.browse || S.ai[desk.who].off) { ui_inspect(-1); return; }
+    const thread_page_t *v = &S.view;
+    desk.av.mood = S.ai[desk.who].mood;
+    if (v->agent != desk.who || v->tab != desk.tab || v->token != desk.token) return;
+    desk.received = lv_tick_get();
+    desk.ready = true;
+    int count = desk.tab ? v->recent : v->active;
+    desk.pages = (count + THREAD_ROWS - 1) / THREAD_ROWS;
+    desk.page = v->page;
+    char b[128], age[24];
+    if (count && v->projects)
+        snprintf(b, sizeof b, "%d project%s  ·  %d thread%s", v->projects, v->projects == 1 ? "" : "s",
+                 count, count == 1 ? "" : "s");
+    else if (count) snprintf(b, sizeof b, "%d thread%s", count, count == 1 ? "" : "s");
+    else snprintf(b, sizeof b, "%s", S.ai[desk.who].status);
+    set(desk.summary, b);
+    show(desk.empty, !count);
+    if (!count) {
+        set(desk.empty, desk.tab ? "No recent threads" : "No active threads");
+        bool limited = !desk.tab && desk.who == AI_CLAUDE && !strncmp(S.ai[0].status, "Code ", 5);
+        set(desk.hint, limited ? "Claude Desktop is unavailable. Only Claude Code is visible." :
+            desk.tab ? "Finished and idle threads appear here for two days." :
+            v->recent ? "Tap Recent to see finished and idle threads." : "New work will appear here automatically.");
+    } else set(desk.hint, "");
+    int selected = -1;
+    for (int i = 0; i < THREAD_ROWS; i++) {
+        show(desk.rows[i].box, i < v->count);
+        if (i >= v->count) continue;
+        const thread_row_t *r = &v->rows[i];
+        snprintf(b, sizeof b, "%s%s%s", r->project, r->source[0] ? "   ·   " : "", r->source);
+        set(desk.rows[i].project, b);
+        set(desk.rows[i].title, r->title);
+        set(desk.rows[i].state, thread_state(r->mood));
+        activity(desk.rows[i].state, r->mood, desk.who);
+        thread_age(age, sizeof age, r);
+        set(desk.rows[i].age, age);
+        if (desk.selected >= 0 && r->key == desk.expanded.key && !strcmp(r->title, desk.expanded.title) &&
+            !strcmp(r->project, desk.expanded.project) && !strcmp(r->source, desk.expanded.source)) {
+            selected = i;
+            snprintf(b, sizeof b, "%s%s%s   ·   %s", r->source, r->source[0] ? "   ·   " : "", thread_state(r->mood), age);
+            set(desk.full_status, b);
+        }
+    }
+    // Never leave an old Working badge behind after the thread has moved on.
+    desk.selected = selected;
+    desk_footer();
+}
+static void build_desk(lv_obj_t *screen) {
+    lv_obj_t *p = desk.panel = fill(screen, 0, 0, 800, 480, C_BG, 0);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    fill(p, 0, 0, 800, 88, C_CARD, 0);
+    avatar_create(&desk.av, p, AI_CLAUDE, 3, C_CARD);
+    lv_obj_set_pos(desk.av.canvas, 18, 5);
+    desk.name = text(p, 118, 10, 285, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    desk.summary = text(p, 118, 48, 315, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    for (int i = 0; i < 2; i++)
+        desk.tabs[i] = button(p, 437 + 177 * i, 16, 166, 56, i ? "Recent" : "Active",
+                              &font_20, on_desk, (void *)(intptr_t)i);
+    for (int i = 0; i < THREAD_ROWS; i++) {
+        lv_obj_t *r = desk.rows[i].box = box(p, 0, 90 + i * 78, 800, 78);
+        lv_obj_add_event_cb(r, expand_thread, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_set_style_bg_color(r, H(C_BTN), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
+        if (i) fill(r, 22, 0, 756, 1, C_LINE, 0);
+        // A tiny stepped file folder, using the same pixel grid as the office.
+        fill(r, 24, 26, 15, 5, 0xDEA35C, 0);
+        fill(r, 24, 30, 30, 18, 0xDEA35C, 0);
+        fill(r, 27, 33, 24, 10, 0xFFF3D1, 0);
+        fill(r, 24, 36, 30, 14, 0xFFCF7A, 0);
+        desk.rows[i].project = text(r, 75, 10, 520, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+        desk.rows[i].title = text(r, 75, 37, 520, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        desk.rows[i].state = status_label(r, 608, 9, 135);
+        desk.rows[i].age = text(r, 608, 43, 135, &font_16, C_DIM, LV_TEXT_ALIGN_CENTER, "");
+        text(r, 751, 25, 30, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, ">");
+    }
+    desk.empty = text(p, 20, 201, 760, &font_28, C_TEXT, LV_TEXT_ALIGN_CENTER, "");
+    desk.hint = text(p, 20, 250, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "");
+    desk.focus = fill(p, 0, 90, 800, 312, C_BG, 0);
+    lv_obj_add_flag(desk.focus, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(desk.focus, on_desk, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+    desk.full_project = text(desk.focus, 30, 24, 740, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    desk.full_title = text(desk.focus, 30, 70, 740, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+    lv_obj_set_height(desk.full_title, 174);
+    lv_label_set_long_mode(desk.full_title, LV_LABEL_LONG_MODE_WRAP);
+    desk.full_status = text(desk.focus, 30, 254, 740, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
+    fill(p, 0, 403, 800, 1, C_LINE, 0);
+    desk.back = button(p, 18, 415, 186, 54, "", &font_20, on_desk, (void *)(intptr_t)-1);
+    desk.prev = button(p, 382, 415, 136, 54, "Previous", &font_20, on_desk, (void *)2);
+    desk.page_no = text(p, 518, 430, 130, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "");
+    desk.next = button(p, 648, 415, 134, 54, "Next", &font_20, on_desk, (void *)3);
+    show(p, false);
+}
+
+
 static void layout_ai(int off) {
     int n = 0, k = 0;
     ai_off = off;
@@ -329,6 +560,7 @@ static void build_ai(lv_obj_t *p) {
         lv_obj_set_style_bg_color(c, H(C_BTN), LV_STATE_PRESSED);
         lv_obj_add_event_cb(c, on_col, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         avatar_create(&col[i].av, c, i, 4, C_CARD);
+        clickable_face(&col[i].av, i);
         col[i].name = text(c, 0, 0, 0, &font_28, ACC[i], LV_TEXT_ALIGN_CENTER, NAME[i]);
         col[i].status = status_label(c, 0, 0, 0);
         col[i].model = text(c, 0, 0, 0, &font_16, C_DIM, LV_TEXT_ALIGN_CENTER, "");
@@ -357,6 +589,7 @@ static void build_sessions(lv_obj_t *p) {
         lv_obj_add_event_cb(r, on_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         if (i) fill(r, 20, 0, 760, 1, C_LINE, 0);
         avatar_create(&row[i].av, r, AI_CLAUDE, 1, C_BG);
+        clickable_face(&row[i].av, AI_COUNT + i);
         lv_obj_set_pos(row[i].av.canvas, 20, 14);
         row[i].title = text(r, 60, 5, 372, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
         row[i].sub = text(r, 60, 29, 372, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
@@ -428,6 +661,15 @@ static void build_controls(lv_obj_t *p) {
 static void animate(lv_timer_t *t) {
     (void)t;
     if (!lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) avatar_draw(&al.av);
+    if (desk.who >= 0) {
+        if (lv_display_get_inactive_time(lv_display_get_default()) >= 90000) ui_inspect(-1);
+        else {
+            avatar_draw(&desk.av);
+            bool missing = !desk.ready || lv_tick_elaps(desk.received) > 3200;
+            if (lv_tick_elaps(desk.sent) > (missing ? 3200u : 6000u)) request_threads();
+        }
+        return;
+    }
     if (office_visible()) { office_tick(); return; }
     if (office_ready && live && have && focus_left < 0 && lv_display_get_inactive_time(lv_display_get_default()) >= 180000) {
         ui_show(OFFICE_PAGE);
@@ -464,7 +706,7 @@ void ui_updating(void) {
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
-    if (!on) { office_close(); show(al.box, false); }
+    if (!on) { close_desk(false); office_close(); show(al.box, false); }
     else lv_display_trigger_activity(lv_display_get_default());
     set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
@@ -555,6 +797,7 @@ void ui_update(const state_t *s) {
         set(lv_obj_get_child(c_play, 0), s->mp ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     }
     update_alert(s);
+    update_desk();
     office_sync(s, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
     set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
     update_hdr();
@@ -589,6 +832,7 @@ void ui_init(void (*send_line)(const char *)) {
     ai_dot = fill(tabs[0], 110, 18, 12, 12, C_WAIT, 6);
     lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
     office_ready = office_init(sc);
+    build_desk(sc);
     build_alert(sc);
     toast = fill(sc, 200, 356, 400, 52, C_TRACK, 10);
     lv_obj_set_style_border_width(toast, 2, 0);

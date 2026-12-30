@@ -26,9 +26,11 @@ Alerts: an agent that worked for a while and finished, or Claude asking a questi
 An agent that isn't on this Mac is left off the screen, and appears by itself once it's installed.
 """
 import asyncio, base64, ctypes, glob, hashlib, hmac, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback, uuid, zlib
+from collections import Counter
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -56,6 +58,7 @@ NONE, UNKNOWN = -1, -2  # "there is no such limit" and "not known right now"
 USAGE_EVERY = 300
 RECENT = 48 * 3600
 QUIET = 15 * 60
+THREAD_ROWS = 4
 
 _CONFIG_PATH = os.path.join(HERE, "config.json")
 _config_mtime = None
@@ -351,16 +354,80 @@ def session_order(chat):
     return PRIORITY[chat["m"]], -chat["at"]
 
 
+def folder(path):
+    """Only the last component of a workspace path is suitable for the display."""
+    path = str(path or "").rstrip("/\\")
+    if not path or path == HOME or path.startswith(("http:", "https:")):
+        return ""
+    return re.split(r"[/\\]", path)[-1]
+
+
+def workspace_name(uris):
+    """Antigravity stores a JSON array of file URIs, including for CLI projects."""
+    try:
+        items = json.loads(uris or "[]")
+        if isinstance(items, list):
+            for uri in items:
+                if not isinstance(uri, str):
+                    continue
+                parts = urlsplit(uri)
+                if parts.scheme in ("file", "vscode-remote", ""):
+                    name = folder(unquote(parts.path))
+                    if name:
+                        return name
+    except (TypeError, ValueError):
+        pass
+    return ""
+
+
+def thread_page(chats, request, now):
+    """Only send the selected agent and page. No paths, raw IDs or message previews."""
+    who, tab, page, token = request
+    active, recent = [], []
+    for s in chats:
+        (active if s["m"] in (WORKING, WAITING) else recent).append(s)
+    # Keep working rows still as other threads receive updates.
+    selected = recent if tab else active
+    # Compare what the panel can actually display. Two saved names can become
+    # identical after font filtering or truncation, even on different pages.
+    def identity(s):
+        name = s.get("thread")
+        return clean(s.get("project"), 64), clean(name, 128) if isinstance(name, str) else ""
+
+    labels = {s["id"]: identity(s) for s in selected}
+    duplicates = Counter(labels.values())
+    if tab:
+        selected.sort(key=session_order)
+    else:
+        selected.sort(key=lambda s: (PRIORITY[s["m"]], *(v.casefold() for v in labels[s["id"]]), s["id"]))
+    page = min(page, max(0, (len(selected) - 1) // THREAD_ROWS))
+    rows = []
+    for s in selected[page * THREAD_ROWS:(page + 1) * THREAD_ROWS]:
+        project, title = labels[s["id"]]
+        if not title or duplicates[project, title] > 1:
+            tag = hashlib.sha256(str(s["id"]).encode()).hexdigest()[:5].upper()
+            title = clean(f"{tag} · {title}", 128) if title else f"Untitled thread · {tag}"
+        source = clean(s.get("source"), 16)
+        # A process-local tag keeps an expanded row attached to its thread when
+        # two titles match. It cannot be used for navigation or host commands.
+        rows.append({"key": hash(s["id"]) & 0x7fffffff,
+                     "m": s["m"], "t": title, "p": project or source or "No project listed",
+                     "src": source if project else "", "g": ago(max(0, now - s["at"]))})
+    return {"a": who, "tab": tab, "p": page, "id": token, "active": len(active), "recent": len(recent),
+            "projects": len({p for p, _ in labels.values() if p}), "rows": rows}
+
+
 QUESTIONS = {"AskUserQuestion", "ExitPlanMode"}  # the tools Claude uses to wait for a person
 
 
 class ClaudeDesktop:
-    """One local signal for the whole desktop app. No chat identifiers or inferred completions."""
+    """One activity signal. Running sidebar names are requested only for the open Claude view."""
     app = os.path.join(HERE, "FIELD-04 Status.app")
 
     def __init__(self):
         self.sample = (None, 0, 0)  # observation, received at, last observed work
         self.denied = None
+        self.channel, self.requested, self.names = None, False, ()
 
     def record(self, state, now):
         previous, seen, active = self.sample
@@ -373,7 +440,49 @@ class ClaudeDesktop:
             active = now
         elif state in (b"C", b"D"):
             active = 0
+        if state != b"W":
+            self.names = ()
         self.sample = (state, now, active)
+
+    def details(self, chats, now):
+        state, seen, _ = self.sample
+        if state != b"W" or not 0 <= now - seen < 6:
+            return chats
+        channel = self.channel
+        if channel and not self.requested:
+            try:
+                self.requested = channel.write(b"L") == 1
+            except (OSError, ValueError):
+                pass  # An older or restarting helper still provides the aggregate status.
+        if not self.names:
+            return chats
+        rows = [s for s in chats if s["id"] != "claude-desktop"]
+        local = Counter(clean(s.get("thread"), 128).casefold() for s in rows if s["m"] in (WORKING, WAITING))
+        occurrences = Counter()
+        for label in self.names:
+            name = label.casefold()
+            occurrences[name] += 1
+            # Match each Code thread at most once. Reordering other sidebar
+            # entries shouldn't change the identity of an expanded chat.
+            if occurrences[name] > local[name]:
+                rows.append({"id": f"desktop-{occurrences[name]}-{name}", "m": WORKING, "at": seen,
+                             "thread": label, "source": "Claude Desktop", "project": ""})
+        return rows
+
+    def observation(self, data, now):
+        """Accept old one-byte helpers and bounded, newline-framed replies to an explicit L."""
+        self.names = ()
+        if data.startswith(b"["):
+            try:
+                state, labels = json.loads(data)
+                data = state.encode("ascii")
+                if self.requested and data == b"W" and isinstance(labels, list):
+                    self.names = tuple(clean(v, 128) for v in labels if isinstance(v, str) and clean(v, 128))
+            except (TypeError, ValueError, AttributeError):
+                data = b"?"
+        self.requested = False
+        self.record(data, now)
+        return data
 
     def merge(self, chats, now):
         """Overlay a recent observation on a copy of the Code rows. Return whether coverage is limited."""
@@ -390,25 +499,45 @@ class ClaudeDesktop:
             return False
         chats.append({"a": 0, "id": "claude-desktop", "busy": busy, "end": None, "at": active,
                       "m": WORKING if busy else IDLE, "ctx": -1, "win": 0, "model": "Claude Desktop",
-                      "t": "Claude Desktop", "u": "Chat / Projects"})
+                      "t": "Claude Desktop", "u": "Chat / Projects",
+                      "thread": "Chat name unavailable", "source": "Claude Desktop"})
         return False
 
     def read(self, once=False):
         # Launch Services gives the helper its own permission identity. It opens stdout
         # read/write, so a FIFO would keep its own reader alive. Closing a private PTY's
         # master makes the helper's next write fail even if the bridge was killed.
-        import select
+        import select, tty
         master, slave = os.openpty()
-        with os.fdopen(master, "rb", buffering=0) as stream, os.fdopen(slave, "wb", buffering=0):
+        with os.fdopen(master, "r+b", buffering=0) as stream, os.fdopen(slave, "wb", buffering=0):
             os.fchmod(slave, 0o600)
-            args = ["/usr/bin/open", "-gjWn", "--stdout", os.ttyname(slave), self.app, "--args", "--once" if once else "--watch"]
+            tty.setraw(slave)  # Never echo a request back into the status stream.
+            os.set_blocking(master, False)
+            path = os.ttyname(slave)
+            args = ["/usr/bin/open", "-gjWn", "--stdin", path, "--stdout", path, self.app, "--args", "--once" if once else "--watch"]
             proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                first = True
+                first, pending = True, b""
+                if not once:
+                    self.channel = stream
                 while select.select([stream], [], [], 2 if once else 6)[0]:
-                    value = stream.read(4096)[-1:]
+                    chunk = stream.read(16384)
+                    if not chunk:
+                        break
+                    pending += chunk
+                    if len(pending) > 32768:
+                        break
+                    if pending.startswith(b"[") and b"\n" not in pending:
+                        continue
+                    while pending:
+                        if pending.startswith(b"["):
+                            if b"\n" not in pending:
+                                break
+                            packet, pending = pending.split(b"\n", 1)
+                        else:
+                            packet, pending = pending[:1], pending[1:]
+                        value = self.observation(packet, time.time())
                     first = False
-                    self.record(value, time.time())
                     if once:
                         return
                     if not load_config().get("claude_desktop", True):
@@ -425,6 +554,7 @@ class ClaudeDesktop:
                     if not once:
                         log("No reply from FIELD-04 Status. Check that macOS can open the helper.")
             finally:
+                self.channel, self.requested, self.names = None, False, ()
                 stream.close()
                 try:
                     proc.wait(timeout=3)
@@ -457,16 +587,62 @@ class Claude:
         p = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)", m or "")
         return f"{p[1].title()} {p[2]}{'.' + p[3] if p[3] else ''}" if p else (m or "")
 
+    @staticmethod
+    def desktop_titles(chats):
+        """Claude Code's desktop wrapper keeps its saved names outside the transcript.
+        Parse only top-level fields from the small metadata prefix, never a nested title.
+        """
+        if not MAC or not chats:
+            return
+        base = glob.escape(f"{HOME}/Library/Application Support/Claude/claude-code-sessions")
+        decoder = json.JSONDecoder()
+        for _, path in recent(f"{base}/*/*/*.json"):
+            try:
+                with open(path, "rb") as stream:
+                    data = stream.read(8192).decode("utf-8", "ignore").lstrip()
+                if not data.startswith("{"):
+                    continue
+                meta, data = {}, data[1:].lstrip()
+                while data.startswith('"'):
+                    key, end = decoder.raw_decode(data)
+                    data = data[end:].lstrip()
+                    if not data.startswith(":"):
+                        break
+                    data = data[1:].lstrip()
+                    value, end = decoder.raw_decode(data)
+                    if key in ("cliSessionId", "title", "titleSource", "originCwd"):
+                        meta[key] = value
+                    if "cliSessionId" in meta and meta["cliSessionId"] not in chats:
+                        break
+                    if "titleSource" in meta and "title" in meta and "cliSessionId" in meta:
+                        chat = chats[meta["cliSessionId"]]
+                        if meta["titleSource"] in ("auto", "manual", "user") and isinstance(meta["title"], str):
+                            chat["thread"] = chat["thread"] or meta["title"]
+                            chat["project"] = folder(meta.get("originCwd")) or chat["project"]
+                        break
+                    data = data[end:].lstrip()
+                    if not data.startswith(","):
+                        break
+                    data = data[1:].lstrip()
+            except (OSError, TypeError, ValueError):
+                continue
+
     def parse(self, path):
         r, working = {}, None
         for d in tail_json(path, 1_500_000):
+            if not isinstance(d, dict):
+                continue
             t = d.get("type")
             if d.get("isSidechain") or d.get("isMeta"):
                 continue
             if t in ("user", "assistant") and "at" not in r and stamp(d):
                 r["at"] = stamp(d)
+            if not r.get("cwd") and d.get("cwd"):
+                r["cwd"] = d["cwd"]
             if t == "custom-title" and "title" not in r:
                 r["title"] = d.get("customTitle")
+            elif t == "ai-title" and not r.get("title"):
+                r["title"] = d.get("aiTitle")
             elif t == "user" and working is None:
                 c = (d.get("message") or {}).get("content")
                 txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
@@ -485,7 +661,7 @@ class Claude:
                     # A turn can hold several steps whose counts are added up; the last one is the real context size.
                     u = next((i for i in reversed(u.get("iterations") or []) if i.get("type") == "message"), u)
                     r["ctx"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
-                    r["model"], r["cwd"], r["app"] = m.get("model"), d.get("cwd"), d.get("entrypoint") == "claude-desktop"
+                    r["model"], r["app"] = m.get("model"), d.get("entrypoint") == "claude-desktop"
             if "ctx" in r and "title" in r and working is not None:
                 break
         if "at" not in r or working is None:
@@ -497,11 +673,14 @@ class Claude:
 
     def sessions(self):
         cfg = load_config()
-        out, seen = [], {}
-        for m, p in recent(f"{HOME}/.claude/projects/*/*.jsonl")[:40]:
+        out, seen, desktop = [], {}, {}
+        for m, p in recent(f"{glob.escape(HOME)}/.claude/projects/*/*.jsonl"):
             c = self.cache.get(p)
             if not c or c[0] != m:
-                c = (m, self.parse(p))
+                try:
+                    c = (m, self.parse(p))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    continue
             seen[p] = c
             if c[1] and time.time() - c[1]["at"] < RECENT:
                 s, m = c[1], c[1]["at"]
@@ -509,9 +688,13 @@ class Claude:
                 win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
                 name = self.model(s["model"])
                 out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age, s.get("end")), "ctx": s["ctx"], "win": win, "model": name,
+                            "project": folder(s["cwd"]), "thread": s.get("title"), "source": "Claude Code",
                             "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
                             "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
+                if s["app"]:
+                    desktop[Path(p).stem] = out[-1]
         self.cache = seen
+        self.desktop_titles(desktop)
         return sorted(out, key=lambda s: -s["at"])
 
     def poll(self):
@@ -592,7 +775,8 @@ class Codex:
         if (not isinstance(meta.get("source"), str) or meta["source"] == "subagent" or
                 meta.get("thread_source") in ("guardian_review", "subagent")):
             return None
-        r = {"id": meta.get("id") or path, "cwd": meta.get("cwd") or "", "working": None}
+        r = {"id": meta.get("id") or path, "cwd": meta.get("cwd") or "", "working": None,
+             "source": "CLI" if meta["source"] == "cli" else ""}
         for d in tail_json(path, self.TAIL):
             if not isinstance(d, dict) or not isinstance(d.get("payload"), dict):
                 continue
@@ -684,6 +868,33 @@ class Codex:
             return at, kind == "task_started", "done" if kind == "task_complete" else None
         return at, s["working"], s.get("end")
 
+    @staticmethod
+    def project_names(chats):
+        """Use Codex's display names, including custom project names for folders.
+        The threads.title column often contains the first prompt. Never select it.
+        """
+        path = Path(HOME) / ".codex" / "state_5.sqlite"
+        try:
+            if not chats or not path.is_file():
+                return
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.025)) as db:
+                projects = dict(db.execute("SELECT id, name FROM projects WHERE name <> ''"))
+                roots = {os.path.normcase(os.path.normpath(root)): projects[pid]
+                         for pid, root in db.execute("SELECT project_id, path FROM project_roots")
+                         if pid in projects and root}
+                for cid, s in chats.items():
+                    row = db.execute("SELECT name, project_id, cwd FROM threads WHERE id = ?", (cid,)).fetchone()
+                    if not row:
+                        continue
+                    name, pid, cwd = row
+                    s["thread"] = name or s["thread"]
+                    root = os.path.normcase(os.path.normpath(cwd or ""))
+                    label = projects.get(pid) or roots.get(root)
+                    if label:
+                        s["project"] = folder(label)
+        except (sqlite3.Error, OSError, TypeError, ValueError):
+            pass  # Older apps still have the session index and working folder.
+
     def sessions(self):
         names = {}
         try:
@@ -734,6 +945,7 @@ class Codex:
                     if cid in out and (at, not working) <= (out[cid]["at"], not out[cid]["busy"]):
                         continue
                     out[cid] = {"a": 1, "id": f"codex:{cid}", "busy": mood == WORKING, "end": end, "at": at, "m": mood,
+                                "project": folder(s["cwd"]), "thread": names.get(cid), "source": s["source"],
                                 "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
                                 "t": names.get(cid) or os.path.basename(s["cwd"]) or "Codex chat",
                                 "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"}
@@ -748,6 +960,7 @@ class Codex:
             for w in (best[1].get("primary"), best[1].get("secondary")):
                 if isinstance(w, dict) and isinstance(w.get("window_minutes"), (int, float)) and isinstance(w.get("used_percent"), (int, float)):
                     self.limits["h5" if w["window_minutes"] <= 1440 else "wk"] = (round(w["used_percent"]), w.get("resets_at"))
+        self.project_names(out)
         return sorted(out.values(), key=lambda s: -s["at"])
 
 
@@ -808,6 +1021,7 @@ class Gemini:
 
     def __init__(self):
         self.running, self.finished, self.latest = {}, {}, {}
+        self.workspaces = {}
         self.rows, self.key, self.limits, self.read_at, self.cache = [], None, {}, 0, {}
 
     def chat_dbs(self, cid):
@@ -853,7 +1067,7 @@ class Gemini:
             with closing(sqlite3.connect(f"{d}/summary.db")) as c:
                 cols = {row[1] for row in c.execute("PRAGMA table_info(conversation_summaries)")}
                 fields = ["conversation_id", "title", "step_count", "last_modified_time", "status",
-                          "not_fully_idle", "killed", "app_data_dir"]
+                          "not_fully_idle", "killed", "app_data_dir", "workspace_uris", "source"]
                 select = ", ".join(name if name in cols else "NULL" for name in fields)
                 where = ["coalesce(nesting_depth, 0) = 0"]
                 if "parent_conversation_id" in cols:
@@ -865,7 +1079,7 @@ class Gemini:
         key = [item for path in dbs for item in db_key(path)]
         if key == self.key:
             return self.rows
-        rows, ranks, now = {}, {}, time.time()
+        rows, ranks, workspaces, now = {}, {}, {}, time.time()
         for root, path in zip(self.ROOTS, dbs):
             if not os.path.isfile(path):
                 continue
@@ -875,7 +1089,7 @@ class Gemini:
                 log("could not read the Antigravity list:", root, type(e).__name__)
                 key = None  # Retry even if the database hasn't changed.
                 continue
-            for cid, title, steps, when, status, busy, killed, origin in source:
+            for cid, title, steps, when, status, busy, killed, origin, uris, kind in source:
                 try:
                     at, steps = self.timestamp(when), int(steps or 0)
                 except (ValueError, OverflowError, TypeError, OSError):
@@ -892,6 +1106,8 @@ class Gemini:
                 if cid not in ranks or rank > ranks[cid]:
                     ranks[cid] = rank
                     rows[cid] = (cid, title, steps, at, status, busy)
+                    cli = folder(origin or root) == "antigravity-cli" or kind == "CORTEX_TRAJECTORY_SOURCE_CLI"
+                    workspaces[cid] = (workspace_name(uris), "CLI" if cli else "Antigravity")
         # If a source disappears, don't revive a stale RUNNING mirror or
         # mistake its older IDLE record for a completion.
         for cid, rank in ranks.items():
@@ -900,6 +1116,7 @@ class Gemini:
             else:
                 self.latest[cid] = rank[0]
         self.latest = {cid: at for cid, at in self.latest.items() if now - at < RECENT}
+        self.workspaces = workspaces
         self.rows, self.key = list(rows.values()), key
         return self.rows
 
@@ -935,7 +1152,9 @@ class Gemini:
             if end:
                 at = finished[cid][1]
             mood = WORKING if working else mood_of(False, now - at, end)
+            project, source = self.workspaces.get(cid, ("", "Antigravity"))
             out.append({"a": 2, "id": cid, "busy": working, "end": end, "at": at, "m": mood,
+                        "project": project, "thread": title, "source": source,
                         "ctx": -1, "win": 0, "model": "Antigravity", "t": title or "Antigravity chat", "u": "", "steps": steps})
         self.running, self.finished = running, finished
         # Count and track every root, but only open chat databases for rows
@@ -1057,7 +1276,7 @@ class AI:
         with self.lock:
             return APPS[self.shown[idx]["a"]] if 0 <= idx < len(self.shown) else None
 
-    def snapshot(self):
+    def snapshot(self, request=None):
         with self.lock:
             all_ss = [list(ss) for ss in self.all]
         limited = self.desktop and self.desktop.merge(all_ss[0], time.time())
@@ -1091,7 +1310,16 @@ class AI:
         with self.lock:
             self.shown = rows
         al = self.alerts.current()
-        return {"ai": cols, "ses": ses} | ({"al": al} if al else {})
+        result = {"ai": cols, "ses": ses, "browse": 1}
+        if al:
+            result["al"] = al
+        if request:
+            who = request[0]
+            chats = all_ss[who]
+            if who == 0 and self.desktop and not request[1]:
+                chats = self.desktop.details(chats, time.time())
+            result["view"] = thread_page(chats, request, time.time())
+        return result
 
 
 # ---------- Mac readings ----------
@@ -1141,14 +1369,14 @@ class Readings:
                 log("reading failed:", fn.__name__, repr(e))
             time.sleep(every)
 
-    def snapshot(self):
+    def snapshot(self, request=None):
         with self.lock:
             d = dict(self.data)
         now, vm, bat = datetime.now(), psutil.virtual_memory(), psutil.sensors_battery()
         t0, n0 = self.net
         n1, t1 = psutil.net_io_counters(), time.time()
         self.net, dt = (t1, n1), max(t1 - t0, 0.05)
-        return ({} if MAC else {"pc": 1}) | {"dim": night_level(now), "time": now.strftime("%H:%M"), "date": f"{now:%A} {now.day} {now:%B}", **self.ai.snapshot(),
+        return ({} if MAC else {"pc": 1}) | {"dim": night_level(now), "time": now.strftime("%H:%M"), "date": f"{now:%A} {now.day} {now:%B}", **self.ai.snapshot(request),
                 "mac": {"cpu": round(psutil.cpu_percent()), "ram": round(vm.percent),
                         "rt": f"{(vm.total - vm.available) / 2**30:.1f} of {vm.total / 2**30:.0f} GB",
                         "dsk": round(psutil.disk_usage("/System/Volumes/Data" if MAC else os.path.splitdrive(HOME)[0] + "/").percent),
@@ -1456,6 +1684,8 @@ class Link:
         self.quiet_until, self.last_ack = time.time() + 1.5, None
         self.fw, self.can_update, self.ota, self.checked = None, False, None, False
         self.told = 0
+        self.thread_request = None
+        self.thread_expiry = 0
         self.radio, self.answered = getattr(port, "radio", False), 0
         self.bt, self.key_sent, self.key_ok, self.bt_told = None, 0, None, False
 
@@ -1507,9 +1737,20 @@ class Link:
         elif e == "bad":
             self.bad += 1; self.answered = self.q; log("the board could not read a message:", m.get("why"))
         elif e == "boot":
+            self.thread_request = None
             log("board started:", m.get("fw")); self.quiet_until = time.time() + 0.5
         elif e == "error":
             log("board error:", m.get("why"))
+        elif m.get("cmd") == "threads":
+            # A display request must never become a host command or enter the button log.
+            values = tuple(m.get(key) for key in ("a", "tab", "p", "id"))
+            who, tab, page, token = values
+            if type(who) is int and who == -1:
+                self.thread_request, self.dirty = None, True
+            elif (all(type(x) is int for x in values) and 0 <= who < len(NAMES) and tab in (0, 1)
+                  and 0 <= page <= 65535 and 1 <= token <= 65535):
+                self.dirty |= self.thread_request != values
+                self.thread_request, self.thread_expiry = values, time.monotonic() + 12
         elif "cmd" in m:
             log("button:", m)
             try:
@@ -1625,7 +1866,10 @@ class Link:
         if time.time() < self.quiet_until:
             return self.pump(0.1)
         self.check_bluetooth()
-        d = self.r.snapshot()
+        # Stop sending project names if a Back command is lost in transit.
+        if self.thread_request and time.monotonic() >= self.thread_expiry:
+            self.thread_request = None
+        d = self.r.snapshot(self.thread_request) if self.thread_request else self.r.snapshot()
         al = d.get("al")
         if al and self.acked and (self.fw or (1, 2)) < (1, 4) and al["id"] > self.told and not self.toast:
             # Firmware before 1.4 can't draw alerts, so it gets a short message instead.

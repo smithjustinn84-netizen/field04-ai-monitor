@@ -129,10 +129,15 @@ Boards with firmware older than 1.2 keep three columns and say "Not installed" i
 
 The bridge counts active threads across projects before choosing the seven chats to show. Two busy threads in the same project also show **2 working**. When one finishes, the avatar keeps working until the last one stops. Each thread can still send its own completion alert.
 
+With firmware 1.10 and the updated bridge, tap a character or its nameplate in **Office** to see that agent's projects and threads. You can also tap the portrait on an AI card or in a Sessions row. The rest of the card or row still opens the app.
+
+**Active** puts questions first, then groups work by project. **Recent** lists finished and inactive threads from the last two days. The bridge sends four entries at a time, so even a thread outside the seven main Sessions rows can appear here. Use **Previous** and **Next** to page through the list. Tap a row to read its longer title. The bottom-left button returns to the list or the page you came from. The list closes after 90 seconds without a touch.
+
+- **Claude Code** uses the project folder and saved session name, including names the Mac desktop app stores separately. Claude Desktop Chat and Projects can show visible running sidebar labels with the optional helper below.
 - **Codex** uses the local session logs and checks the read-only turn index when it matches the log. Internal reviews and subagents don't add extra threads. The logs also work on their own if the index is missing or behind.
 - **Gemini** covers Antigravity projects and `agy` CLI conversations. The bridge uses the newest update for each conversation ID across the two lists. A mirrored chat counts once. Nested tasks don't add to the count.
 
-These checks use the last two days of local activity, including background projects. A remote thread needs a local activity record to appear. A tab left open by itself doesn't count as work.
+These checks use local activity, including background projects. A remote thread needs a local activity record to appear. A tab left open by itself doesn't count as work. A short tag distinguishes unnamed threads and threads with the same title in the same project. If a workspace name is missing, the row shows the app or CLI when known.
 
 ### Claude desktop Chat and Projects on a Mac
 
@@ -142,7 +147,7 @@ If the switch is on but `field04 logs` still says **Claude Desktop unavailable**
 
 The helper checks the English **Running** marker in Claude's sidebar and the Stop button in the reply controls every two seconds. Leave the thread selected or its running row visible in the sidebar. A project hidden in a collapsed section with no visible activity control can go undetected. The helper doesn't cover browser tabs or another computer's screen. **Code idle** or **Code only** means the bridge can't currently see the desktop controls.
 
-Desktop activity appears as a single **Claude Desktop** row. If Claude Code also reports work, its rows and context take precedence to avoid counting the same thread twice. A pending Code question always wins. When the desktop indicator clears, the bridge doesn't infer success or send a completion alert. Disable the helper by setting `"claude_desktop": false` in `config.json`. You can also revoke its Accessibility access in System Settings.
+Desktop activity appears as a single **Claude Desktop** row in Sessions. If Claude Code also reports work, its rows and context take precedence to avoid counting the same thread twice. A pending Code question always wins. When you open Claude's **Active** list, FIELD-04 Status 1.1 or later can provide visible running sidebar names. This can take a couple of seconds. A project label may be the only name the app exposes. A Stop button alone doesn't identify a chat. Desktop sidebar names aren't kept in Recent, and clearing the indicator doesn't send a completion alert. Disable the helper by setting `"claude_desktop": false` in `config.json`. You can also revoke its Accessibility access in System Settings.
 
 ### The office
 
@@ -150,7 +155,7 @@ Desktop activity appears as a single **Claude Desktop** row. If Claude Code also
 
 Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap the center footer to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
 
-With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping the room also returns to the previous page, with a brief double take if you catch them playing ball.
+With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping empty space in the room returns to the previous page, with a brief double take if you catch them playing ball.
 
 On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet in the office. Claude will do almost anything for coffee. Codex can build a paper-plane launcher. Gemini can grab a cursor or put a coworker in a bubble. Some scenes need all three agents, and the disco ball only drops at night.
 
@@ -245,7 +250,7 @@ bash ~/Library/Application\ Support/FIELD-04/Uninstall\ FIELD-04.command
 
 The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB or, if you turn it on, encrypted over Bluetooth. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
 
-Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app needs it. That app checks Claude's control labels locally. Sidebar labels can contain conversation titles, but the helper only tests for a status suffix. It doesn't request message bodies, input values, window titles or URLs. Only a single activity flag goes through a private channel to the bridge. The helper stops when the bridge disconnects.
+Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app needs it. The app checks Claude's control labels locally and normally sends one activity flag through a private channel. While Claude's Active list is open, the bridge can request visible sidebar names marked Running. The helper doesn't request message bodies, input values, window titles or URLs. It stops when the bridge disconnects. The thread view uses saved display names and workspace labels. It doesn't substitute a first message for a missing title or send full local folder paths.
 
 ## Work on it
 

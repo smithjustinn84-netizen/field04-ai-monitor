@@ -8,6 +8,7 @@ extern "C" {
 enum { AI_CLAUDE, AI_CODEX, AI_GEMINI, AI_COUNT };
 enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING, MOOD_FINISHED };
 #define MAX_SES 7
+#define THREAD_ROWS 4
 #define MAX_TOP 4
 typedef struct {            // -1 means "not known" everywhere
     int mood, ctx_k, win_k, h5, wk;
@@ -15,6 +16,15 @@ typedef struct {            // -1 means "not known" everywhere
     int off;                // 1 = not on this Mac, so it isn't shown
 } ai_t;
 typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
+typedef struct {
+    int mood;
+    char project[65], title[129], source[17], age[10];
+    int key;
+} thread_row_t;
+typedef struct {
+    int agent, tab, page, token, active, recent, projects, count;
+    thread_row_t rows[THREAD_ROWS];
+} thread_page_t;
 typedef struct { char name[28]; int cpu; } top_t;
 typedef struct {
     char time[8], date[24];
@@ -27,6 +37,8 @@ typedef struct {
     char mt[64], ma[48];
     int pc;                 // 1 = a Linux or Windows computer, not a Mac
     int al_id, al_ai, al_ask; char al_title[64];   // the alert to show; id 0 means none
+    bool browse;
+    thread_page_t view;
 } state_t;
 void ui_init(void (*send_line)(const char *json));
 void ui_set_sleep_cb(void (*cb)(void));
@@ -34,6 +46,7 @@ void ui_update(const state_t *s);
 void ui_link(bool live);              // false greys the data out
 void ui_toast(const char *msg, bool ok);
 void ui_show(int page);
+bool ui_inspect(int agent);           // tap on this avatar, or -1 to return
 #define OFFICE_PAGE 4
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away

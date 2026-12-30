@@ -1,5 +1,5 @@
 // The office lives under the real alert banner. Only the LVGL thread changes it.
-#include "stage.h"
+#include "sketch.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
@@ -13,9 +13,9 @@ LV_FONT_DECLARE(font_44)
 
 static const char *names[] = {"Claude", "Codex", "Gemini"};
 static const unsigned accent[] = {0xffab75, 0x69f3c0, 0xc1b6ff};
-static lv_obj_t *scene, *clock_label, *status[3], *toss, *play, *caption;
+static lv_obj_t *scene, *clock_label, *status[3], *arrow[3], *toss, *play, *caption;
 static avatar_t actors[AI_COUNT];
-static int lighting = -1, absent = -1, eligible, beat = -1, exit_in;
+static int lighting = -1, absent = -1, eligible, beat = -1, exit_in, pressed_desk = -1;
 static bool active, dimmed, repaint;
 static uint32_t frame, last, delay_ms;
 static mischief_t book;
@@ -117,8 +117,30 @@ static void tap_play(lv_event_t *e) {
     else
         office_play(false);
 }
+static void press_room(lv_event_t *e) {
+    (void)e;
+    pressed_desk = -1;
+    if (!lv_indev_active()) return;
+    lv_point_t pt;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    // The actors can jump or walk between press and release. Hit-test the
+    // actual pose at press time, in reverse paint order. Plaques never move.
+    for (int i = AI_COUNT - 1; i >= 0; --i) {
+        if (absent & SEAT(i)) continue;
+        if (pt.y >= 364 && pt.y < 437 && abs((int)pt.x - DESK_X(i) * 2) <= 124) {
+            pressed_desk = i;
+            return;
+        }
+        if (pt.y < 340 && abs((int)pt.x - show.body[i].x * 2) <= AV_W * 3 + 8 &&
+            abs((int)pt.y - show.body[i].y * 2) <= AV_H * 3 + 8) {
+            pressed_desk = i;
+            return;
+        }
+    }
+}
 static void tap_room(lv_event_t *e) {
     (void)e;
+    if (pressed_desk >= 0 && ui_inspect(pressed_desk)) return;
     // Let the double take read on a short tap during the beach-ball bit.
     // The footer, second tap and normal navigation always leave immediately.
     lv_point_t pt = {0, 460};
@@ -216,6 +238,7 @@ void office_sync(const state_t *s, bool alert) {
         changed |= a->mood != data->mood || a->low != low;
         a->mood = data->mood;
         a->low = low;
+        visible(arrow[i], s->browse && !data->off);
         update_label(status[i], data->off ? "Away" : data->status);
         unsigned color = data->off                  ? 0x978b9b
                          : a->mood == MOOD_WAITING  ? 0xffce57
@@ -273,6 +296,7 @@ bool office_init(lv_obj_t *screen) {
     lv_obj_remove_style_all(scene);
     lv_obj_set_size(scene, 800, 480);
     lv_obj_remove_flag(scene, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(scene, press_room, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(scene, tap_room, LV_EVENT_CLICKED, NULL);
     visible(scene, false);
     lv_obj_t *canvas = lv_canvas_create(scene);
@@ -286,6 +310,9 @@ bool office_init(lv_obj_t *screen) {
         actors[i] = (avatar_t){.who = i, .scale = 6, .bg = UINT32_MAX};
         label(scene, DESK_X(i) * 2, 369, 202, &font_28, accent[i], names[i]);
         status[i] = label(scene, DESK_X(i) * 2, 404, 202, &font_20, 0xfff1db, "");
+        arrow[i] = label(scene, DESK_X(i) * 2 + 104, 382, 26, &font_28, accent[i], ">");
+        lv_obj_set_style_bg_color(arrow[i], lv_color_hex(0x201c35), 0);
+        lv_obj_set_style_bg_opa(arrow[i], LV_OPA_COVER, 0);
     }
     label(scene, 400, 449, 300, &font_20, 0xc6bad6, "Tap to return");
     play = action(12, "Prank", 0xffcc81, tap_play);

@@ -57,6 +57,7 @@ static void motion(state_t s) {
 
 #include "sketches.h"
 #include "check_pranks.h"
+#include "check_threads.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -151,6 +152,7 @@ static void office_demo(state_t s) {
         run(4*30); assert(!has_plane() && office_throw_step()==-1);
     }
     tap(40,160,""); assert(!office_visible());
+    check_threads(s);
     lv_indev_delete(in);
 }
 static void check_room_coverage(void) {

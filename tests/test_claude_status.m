@@ -47,6 +47,16 @@ int main(void) {
                                                          @"AXTitle":@"Stop"}]), 10) == Working);
         assert(state(group(@"", @[message, input, playing, outside]), 10) == Unknown);
         assert(state(group(@"", @[idle, row]), 2) == Unknown);
+        NSMutableArray *names = [NSMutableArray array];
+        Scan list = {.deadline = CFAbsoluteTimeGetCurrent() + 1, .remaining = 80, .labels = names};
+        id second = button(@"Project two, Running", @"sb-row-main");
+        id hidden = @{@"AXRole":@"AXButton", @"AXTitle":@"Hidden chat, Running", @"AXHidden":@YES,
+                      @"AXDOMClassList":@[@"sb-row-main"]};
+        assert(working(group(@"", @[row, idle, compose, input, message, hidden, outside, second]), &list, 0, Outside));
+        assert(names.count == 2 && [names[0] isEqual:@"Example project"] && [names[1] isEqual:@"Project two"]);
+        [names removeAllObjects];
+        assert(working(group(@"", @[compose, input, message]), &list, 0, Outside));
+        assert(!names.count);
         puts("Claude desktop controls, privacy and scan bounds passed");
     }
     return 0;
