@@ -1,5 +1,6 @@
 // The office lives under the real alert banner. Only the LVGL thread changes it.
 #include "sketch.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef ESP_PLATFORM
@@ -7,17 +8,24 @@
 #include "esp_random.h"
 #endif
 
+LV_FONT_DECLARE(font_16)
 LV_FONT_DECLARE(font_20)
-LV_FONT_DECLARE(font_28)
 LV_FONT_DECLARE(font_44)
 
 static const char *names[] = {"Claude", "Codex", "Gemini"};
 static const unsigned accent[] = {0xffab75, 0x69f3c0, 0xc1b6ff};
 static lv_obj_t *scene, *clock_label, *status[3], *arrow[3], *toss, *play, *caption;
+static struct {
+    lv_obj_t *unit, *value;
+    int pct, phase;
+} gauges[AI_COUNT][METER_COUNT];
 static avatar_t actors[AI_COUNT];
 static int lighting = -1, absent = -1, eligible, beat = -1, exit_in, pressed_desk = -1;
 static bool active, dimmed, repaint;
 static uint32_t frame, last, delay_ms;
+static uint32_t ambient;
+static bool paused;
+static lv_obj_t *dashboard_body;
 static mischief_t book;
 static prank_t prank;
 static lv_timer_t *glide;
@@ -45,6 +53,51 @@ static void update_label(lv_obj_t *l, const char *s) {
     if (strcmp(s, lv_label_get_text(l))) lv_label_set_text(l, s);
 }
 
+static void tint(lv_obj_t *label, unsigned rgb) {
+    if (!lv_color_eq(lv_obj_get_style_text_color(label, 0), lv_color_hex(rgb)))
+        lv_obj_set_style_text_color(label, lv_color_hex(rgb), 0);
+}
+static bool readings(int who, const ai_t *agent) {
+    int values[METER_COUNT] = {context_percent(agent), agent->h5, agent->wk};
+    bool changed = false;
+    for (int k = 0; k < METER_COUNT; k++) {
+        lv_obj_t *value = gauges[who][k].value;
+        visible(gauges[who][k].unit, !agent->off);
+        visible(value, !agent->off);
+        if (agent->off) continue;
+        int pct = values[k];
+        if (pct != gauges[who][k].pct) {
+            gauges[who][k].pct = pct;
+            gauges[who][k].phase = -1;
+            changed = true;
+        }
+        char text[20];
+        if (pct >= 0) snprintf(text, sizeof text, "%d%%", pct);
+        else if (k == CONTEXT_SLOT && agent->ctx_k >= 0) {
+            if (agent->ctx_k < 1000) snprintf(text, sizeof text, "%dk", agent->ctx_k);
+            else snprintf(text, sizeof text, "%.1fM", agent->ctx_k / 1000.0);
+        } else strcpy(text, k != CONTEXT_SLOT && pct == -1 ? "None" : "--");
+        update_label(value, text);
+        tint(value, pct >= 90 ? 0xff826e : pct >= 75 ? 0xffd06f : pct < 0 ? 0xaca6bd : 0xfff1dd);
+    }
+    return changed;
+}
+static void draw_meters(bool reset) {
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (absent & SEAT(i)) continue;
+        for (int k = 0; k < METER_COUNT; k++) {
+            int pct = gauges[i][k].pct;
+            // Stagger the small highlights. Only real usage changes the fill.
+            unsigned t = (ambient + 17 * i + 31 * k) % 97;
+            int phase = pct > 0 && t < 6 ? 1 + t / 2 : 0;
+            if (reset || gauges[i][k].phase != phase) {
+                stage_meter(i, k, pct, phase);
+                gauges[i][k].phase = phase;
+            }
+        }
+    }
+}
+
 static bool ready(void) {
     return __builtin_popcount((unsigned)eligible) >= 2;
 }
@@ -63,11 +116,14 @@ static void halfway(lv_timer_t *timer) {
 }
 static void render(void) {
     bool party = prank.kind == RAVE && beat >= 6 && beat < cues[RAVE].duration - 6;
-    if (repaint || dimmed != party) {
+    bool reset = repaint || dimmed != party;
+    if (reset) {
         dimmed = party;
         repaint = false;
         stage_reset(lighting, absent, party);
     }
+    stage_ambient(ambient);
+    draw_meters(reset);
     // Time the next half-beat from the start of this drawing. Complex
     // poses otherwise push the plane into the following character frame.
     if (sketch_smooth(prank, beat)) {
@@ -127,7 +183,7 @@ static void press_room(lv_event_t *e) {
     // actual pose at press time, in reverse paint order. Plaques never move.
     for (int i = AI_COUNT - 1; i >= 0; --i) {
         if (absent & SEAT(i)) continue;
-        if (pt.y >= 364 && pt.y < 437 && abs((int)pt.x - DESK_X(i) * 2) <= 124) {
+        if (pt.y >= 360 && pt.y < 440 && abs((int)pt.x - DESK_X(i) * 2) <= 124) {
             pressed_desk = i;
             return;
         }
@@ -154,6 +210,7 @@ static void tap_room(lv_event_t *e) {
 void office_tick(void) {
     if (!active) return;
     frame++;
+    if (!paused && !prank.kind) ambient++;
     if (exit_in && !--exit_in) {
         office_close();
         return;
@@ -189,6 +246,10 @@ const char *office_action(void) {
 void office_seed(uint32_t seed) {
     book = (mischief_t){.random = seed};
 }
+void office_sky_time(uint32_t tick) {
+    ambient = tick;
+    render();
+}
 void office_direct(prank_t p) {
     begin(p);
 }
@@ -216,6 +277,7 @@ void office_close(void) {
     exit_in = 0;
     rest();
     visible(scene, false);
+    visible(dashboard_body, true);
     lv_display_trigger_activity(lv_display_get_default());
 }
 void office_sync(const state_t *s, bool alert) {
@@ -239,14 +301,21 @@ void office_sync(const state_t *s, bool alert) {
         a->mood = data->mood;
         a->low = low;
         visible(arrow[i], s->browse && !data->off);
-        update_label(status[i], data->off ? "Away" : data->status);
+        changed |= readings(i, data);
+        const char *state = data->off ? "Away" : !strcmp(data->status, "No recent chats") ? "Inactive" : data->status;
+        const lv_font_t *font = strlen(state) > 10 ? &font_16 : &font_20;
+        if (lv_obj_get_style_text_font(status[i], 0) != font) {
+            lv_obj_set_style_text_font(status[i], font, 0);
+            lv_obj_set_y(status[i], font == &font_20 ? 363 : 365);
+        }
+        update_label(status[i], state);
         unsigned color = data->off                  ? 0x978b9b
                          : a->mood == MOOD_WAITING  ? 0xffce57
                          : a->mood == MOOD_FINISHED ? 0x7affa5
                                                     : 0xfff1db;
-        if (!lv_color_eq(lv_obj_get_style_text_color(status[i], 0), lv_color_hex(color)))
-            lv_obj_set_style_text_color(status[i], lv_color_hex(color), 0);
+        tint(status[i], color);
     }
+    paused = blocked;
     bool was_ready = ready();
     eligible = blocked ? 0 : seats;
     if (off != absent || light != lighting) {
@@ -264,6 +333,9 @@ void office_sync(const state_t *s, bool alert) {
 void office_open(const state_t *s) {
     if (!scene || active) return;
     active = true;
+    // Let covered controls keep receiving readings without triggering
+    // frame copies under the office on every message from the bridge.
+    visible(dashboard_body, false);
     rest(); // Keep the little black book across visits.
     office_sync(s, false);
     visible(scene, true);
@@ -281,7 +353,7 @@ static lv_obj_t *action(int x, const char *name, unsigned color, lv_event_cb_t t
     label(obj, 80, 8, 154, &font_20, color, name);
     return obj;
 }
-bool office_init(lv_obj_t *screen) {
+bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     size_t size = ROOM_W * ROOM_H * 5 * sizeof(uint16_t) + stage_bytes();
 #ifdef ESP_PLATFORM
     uint16_t *base = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -292,6 +364,7 @@ bool office_init(lv_obj_t *screen) {
 #endif
     if (!base) return false;
     uint16_t *pixels = base + ROOM_W * ROOM_H;
+    dashboard_body = dashboard;
     scene = lv_obj_create(screen);
     lv_obj_remove_style_all(scene);
     lv_obj_set_size(scene, 800, 480);
@@ -306,13 +379,20 @@ bool office_init(lv_obj_t *screen) {
     glide = lv_timer_create(halfway, 55, NULL);
     lv_timer_pause(glide);
     clock_label = label(scene, 400, 23, 134, &font_44, 0xffe7aa, "");
+    static const char *units[] = {"CTX", "5 HR", "WEEK"};
     for (int i = 0; i < AI_COUNT; i++) {
         actors[i] = (avatar_t){.who = i, .scale = 6, .bg = UINT32_MAX};
-        label(scene, DESK_X(i) * 2, 369, 202, &font_28, accent[i], names[i]);
-        status[i] = label(scene, DESK_X(i) * 2, 404, 202, &font_20, 0xfff1db, "");
-        arrow[i] = label(scene, DESK_X(i) * 2 + 104, 382, 26, &font_28, accent[i], ">");
-        lv_obj_set_style_bg_color(arrow[i], lv_color_hex(0x201c35), 0);
-        lv_obj_set_style_bg_opa(arrow[i], LV_OPA_COVER, 0);
+        int cx = DESK_X(i) * 2;
+        lv_obj_t *name = label(scene, cx - 54, 363, 94, &font_20, accent[i], names[i]);
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_LEFT, 0);
+        status[i] = label(scene, cx + 42, 363, 112, &font_20, 0xfff1db, "");
+        lv_obj_set_style_text_align(status[i], LV_TEXT_ALIGN_RIGHT, 0);
+        arrow[i] = label(scene, cx + 110, 363, 18, &font_20, accent[i], ">");
+        for (int k = 0; k < METER_COUNT; k++) {
+            int x = METER_X(i, k) * 2 + 14;
+            gauges[i][k].unit = label(scene, x, 391, 48, &font_16, 0xbeb5cd, units[k]);
+            gauges[i][k].value = label(scene, x, 408, 48, &font_20, 0xfff1dd, "");
+        }
     }
     label(scene, 400, 449, 300, &font_20, 0xc6bad6, "Tap to return");
     play = action(12, "Prank", 0xffcc81, tap_play);

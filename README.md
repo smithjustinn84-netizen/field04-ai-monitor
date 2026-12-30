@@ -155,6 +155,10 @@ Desktop activity appears as a single **Claude Desktop** row in Sessions. If Clau
 
 Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap the center footer to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
 
+Starting with firmware 1.11, Claude's mugs, Codex's batteries and Gemini's flasks fill as usage rises. **CTX** shows the context used by the same chat as the AI card. If the window size is unknown, it shows the token count when available. **5 HR** and **WEEK** show the share of each limit used. Numbers turn amber at 75% and coral at 90%. **None** means no cap and **--** means no reading. Tap any meter to open that agent's threads.
+
+Look out the window for swallows and a balloon by day, an airship at twilight and a tiny visitor among the shooting stars at night. The background pauses during pranks, alerts and pending questions.
+
 With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping empty space in the room returns to the previous page, with a brief double take if you catch them playing ball.
 
 On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet in the office. Claude will do almost anything for coffee. Codex can build a paper-plane launcher. Gemini can grab a cursor or put a coworker in a bubble. Some scenes need all three agents, and the disco ball only drops at night.

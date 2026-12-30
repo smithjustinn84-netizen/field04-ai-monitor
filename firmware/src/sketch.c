@@ -286,13 +286,24 @@ static bool sipping(void) {
     return !show.gag.kind && !(show.absent & SEAT(FOX)) && show.body[FOX].av->mood == MOOD_IDLE &&
            (show.frame + 29) % 107 < 22;
 }
+static bool typing(int who) {
+    return !(show.absent & SEAT(who)) && show.body[who].av->mood == MOOD_WORKING;
+}
 void atmosphere(void) {
     for (int i = 0; i < 2; i++) {
         int x = i ? 250 : 96, y = i ? 56 : 47;
         if ((show.frame + i * 7) % 21 < 4) paint(x - 1, y, 3, 1, 0xfff0a4);
-        if (!(show.absent & SEAT(BOT)) && show.body[BOT].av->mood == MOOD_WORKING && show.frame % 8 < 4 &&
-            show.gag.kind != FISHING)
-            paint(i ? 268 : 148, 141, 2, 2, MINT);
+        // A line of code types itself on each monitor while its owners work.
+        // Leave the cursor alone for the fishing gag.
+        if (!show.gag.kind && (typing(BOT) || typing(i ? JELLY : FOX))) {
+            int col = i ? 260 : 140;
+            int tick = (show.frame + 14 * i) % 41;
+            int len = LV_MIN(12, tick / 2);
+            paint(col - 10, 141, 21, 2, 0x122039);
+            paint(col - 8, 141, 3, 1, 0xe78594);
+            paint(col - 4, 141, len, 1, MINT);
+            if (tick < 24 || tick % 8 < 4) paint(col - 3 + len, 141, 1, 2, CREAM);
+        }
     }
     shadow(119, 167, 11);
     if (show.gag.kind != COFFEE && show.gag.kind != QUIT && !sipping()) coffee_cup(119, 159, show.frame % 15);

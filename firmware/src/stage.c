@@ -13,8 +13,12 @@ typedef struct {
     bool mirror, valid, moved;
 } cached_t;
 static cached_t *cache;
+static sky_mask_t *sky;
+static uint32_t ambient_tick;
+static int light_level;
+static bool party;
 size_t stage_bytes(void) {
-    return STAGE_PIXELS * sizeof(uint16_t) + AI_COUNT * sizeof(cached_t);
+    return STAGE_PIXELS * sizeof(uint16_t) + AI_COUNT * sizeof(cached_t) + sizeof(sky_mask_t);
 }
 static lv_obj_t *canvas;
 enum { SPAN = 16, COLS = 5, ROWS = 4 };
@@ -23,11 +27,14 @@ void stage_init(lv_obj_t *obj, uint16_t *base, uint16_t *work, uint16_t *out) {
     background = base;
     scratch = work;
     cache = (cached_t *)(work + STAGE_PIXELS);
+    sky = (sky_mask_t *)(cache + AI_COUNT);
     pixels = out;
     canvas = obj;
 }
 void stage_reset(int light, int off, bool dim) {
-    room_paint(background, light, off);
+    light_level = light;
+    party = dim;
+    room_paint(background, light, off, sky);
     if (dim) {
         // Shade the view on the way into the party, never the clock, status
         // plates or touch targets. No alternating full-screen flashes.
@@ -49,6 +56,24 @@ void stage_reset(int light, int off, bool dim) {
         memcpy(line + 800, line, 1600);
     }
     lv_obj_invalidate(canvas);
+}
+
+void stage_ambient(uint32_t tick) { ambient_tick = tick; }
+
+// Each icon occupies just 26 x 36 panel pixels in the existing canvas.
+// Never repaint the room or allocate a separate canvas when a value changes.
+void stage_meter(int who, int slot, int pct, int phase) {
+    int x = METER_X(who, slot) - 18, y = 196;
+    room_meter(background, x, y, who, pct, phase);
+    for (int j = y; j < y + 18; j++) {
+        uint16_t *line = pixels + j * 1600;
+        for (int i = x; i < x + 13; i++) {
+            uint16_t *p = line + i * 2;
+            p[0] = p[1] = p[800] = p[801] = background[j * ROOM_W + i];
+        }
+    }
+    lv_area_t region = {2 * x, 2 * y, 2 * x + 25, 2 * y + 35};
+    lv_obj_invalidate_area(canvas, &region);
 }
 
 static void stage_begin(void) {
@@ -154,6 +179,7 @@ void cast(void) {
     stage_begin();
     for (int i = 0; i < AI_COUNT; i++)
         if (!(show.absent & SEAT(i))) prepare_actor(i);
+    if (!party) sky_draw(sky, light_level, ambient_tick);
     atmosphere();
     if (show.gag.kind == RAVE) disco_lights();
     // Actor pixels are retained. Only temporary props go on the list

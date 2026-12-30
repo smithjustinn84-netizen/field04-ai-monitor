@@ -327,6 +327,7 @@ static void close_desk(bool notify) {
     if (desk.who < 0) return;
     desk.who = -1;
     show(desk.panel, false);
+    show(body, true);
     lv_display_trigger_activity(lv_display_get_default());
     if (notify) tx("{\"cmd\":\"threads\",\"a\":-1}");
 }
@@ -392,6 +393,7 @@ bool ui_inspect(int who) {
     desk.av.frame = 7;
     avatar_draw(&desk.av);
     set(desk.name, NAME[who]); tint(desk.name, ACC[who]);
+    show(body, false);
     show(desk.panel, true);
     lv_display_trigger_activity(lv_display_get_default());
     choose_threads(0, 0);
@@ -731,7 +733,7 @@ void ui_update(const state_t *s) {
         set(col[i].status, !strcmp(a->status, "No recent chats") ? "Inactive" : a->status);
         set(col[i].model, a->model);
         activity(col[i].status, a->mood, i);
-        int pct = a->ctx_k >= 0 && a->win_k > 0 ? (a->ctx_k * 100 + a->win_k / 2) / a->win_k : -1;
+        int pct = context_percent(a);
         if (pct >= 0) { snprintf(b, sizeof b, "%d%%", pct); set(col[i].ctx, b); snprintf(b, sizeof b, "context\n%dk of %dk", a->ctx_k, a->win_k); set(col[i].ctxsub, b); }
         else if (a->ctx_k >= 0) { snprintf(b, sizeof b, "%dk", a->ctx_k); set(col[i].ctx, b); set(col[i].ctxsub, "context tokens,\nsize unknown"); }
         else { set(col[i].ctx, "--"); set(col[i].ctxsub, a->note); }
@@ -831,7 +833,7 @@ void ui_init(void (*send_line)(const char *)) {
     for (int i = 0; i < 4; i++) { tabs[i] = button(sc, 20 + i * 192, 424, 184, 48, TAB[i], &font_20, on_tab, (void *)(intptr_t)i); }
     ai_dot = fill(tabs[0], 110, 18, 12, 12, C_WAIT, 6);
     lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
-    office_ready = office_init(sc);
+    office_ready = office_init(sc, body);
     build_desk(sc);
     build_alert(sc);
     toast = fill(sc, 200, 356, 400, 52, C_TRACK, 10);

@@ -19,11 +19,15 @@ static void read_touch(lv_indev_t *in, lv_indev_data_t *data) {
     data->state = touch.state;
 }
 static void run(int n) { for (int i = 0; i < n; i++) { ms += 28; lv_timer_handler(); } }
-static void tap(int x, int y, const char *expected) {
+static const char *touch_command(int x, int y) {
     command[0] = 0;
     touch.point = (lv_point_t){x, y};
     touch.state = LV_INDEV_STATE_PRESSED; run(4);
     touch.state = LV_INDEV_STATE_RELEASED; run(4);
+    return command;
+}
+static void tap(int x, int y, const char *expected) {
+    touch_command(x, y);
     if (strcmp(command, expected)) fprintf(stderr, "Tap %d,%d expected %s, got %s\n", x, y, expected, command);
     assert(!strcmp(command, expected));
 }
@@ -58,6 +62,7 @@ static void motion(state_t s) {
 #include "sketches.h"
 #include "check_pranks.h"
 #include "check_threads.h"
+#include "check_meters.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -153,6 +158,8 @@ static void office_demo(state_t s) {
     }
     tap(40,160,""); assert(!office_visible());
     check_threads(s);
+    check_meters(s);
+    check_sky(s);
     lv_indev_delete(in);
 }
 static void check_room_coverage(void) {
@@ -161,8 +168,8 @@ static void check_room_coverage(void) {
     for (int light = 0; light < 3; light++) for (int off = 0; off < 8; off++) {
         memset(first, 0, sizeof first);
         memset(second, 0xa5, sizeof second);
-        room_paint(first, light, off);
-        room_paint(second, light, off);
+        room_paint(first, light, off, NULL);
+        room_paint(second, light, off, NULL);
         assert(!memcmp(first, second, sizeof first));
     }
 }

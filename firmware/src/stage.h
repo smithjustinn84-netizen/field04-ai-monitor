@@ -2,11 +2,20 @@
 #include "office.h"
 #include "mischief.h"
 
-#define STAGE_H 180 // Below this line the desk labels and buttons belong to LVGL.
+#define STAGE_H 180 // Pranks never paint over the meters or controls below the stage.
 #define STAGE_PIXELS (ROOM_W * STAGE_H)
+// One bit for each unobstructed sky pixel. The clock, vines, towers and
+// mullions are painted once and stay in front of moving scenery.
+#define SKY_H 96
+typedef uint16_t sky_mask_t[SKY_H][ROOM_W / 16];
+void room_paint(uint16_t *pixels, int lighting, int absent, sky_mask_t *sky);
+void room_meter(uint16_t *pixels, int x, int y, int who, int pct, int phase);
+void sky_draw(const sky_mask_t *sky, int light, uint32_t tick);
 
 void stage_init(lv_obj_t *canvas, uint16_t *backdrop, uint16_t *scratch, uint16_t *pixels);
 void stage_reset(int light, int off, bool dim);
+void stage_ambient(uint32_t tick);
+void stage_meter(int who, int slot, int pct, int phase);
 size_t stage_bytes(void);
 void paint(int x, int y, int w, int h, unsigned color);
 void stage_present(void);
@@ -15,6 +24,7 @@ bool sketch_smooth(prank_t p, int beat);
 
 #ifndef ESP_PLATFORM
 void office_seed(uint32_t seed);
+void office_sky_time(uint32_t tick);
 void office_direct(prank_t p);
 void office_in_between(void);
 void office_repaint(void);

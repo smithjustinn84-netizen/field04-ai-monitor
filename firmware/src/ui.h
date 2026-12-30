@@ -10,11 +10,15 @@ enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING, MOOD_FINISHED };
 #define MAX_SES 7
 #define THREAD_ROWS 4
 #define MAX_TOP 4
-typedef struct {            // -1 means "not known" everywhere
+typedef struct {            // Limits use -1 for no cap and -2 for an unavailable reading.
     int mood, ctx_k, win_k, h5, wk;
     char status[28], model[24], h5r[12], wkr[12], note[40];
     int off;                // 1 = not on this Mac, so it isn't shown
 } ai_t;
+static inline int context_percent(const ai_t *agent) {
+    if (agent->ctx_k < 0 || agent->win_k <= 0) return -1;
+    return (int)(((int64_t)agent->ctx_k * 100 + agent->win_k / 2) / agent->win_k);
+}
 typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
 typedef struct {
     int mood;

@@ -5,12 +5,13 @@
 #define DESK_X(i) (68 + 132 * (i))
 #define ROOM_W 400
 #define ROOM_H 240
+#define METER_X(seat, slot) (DESK_X(seat) + ((slot) - 1) * 40)
+enum { CONTEXT_SLOT, FIVE_HOUR_SLOT, WEEK_SLOT, METER_COUNT };
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-void room_paint(uint16_t *pixels, int lighting, int absent);
-bool office_init(lv_obj_t *screen);
+bool office_init(lv_obj_t *screen, lv_obj_t *dashboard);
 bool office_visible(void);
 void office_open(const state_t *s);
 void office_close(void);
