@@ -159,7 +159,8 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
     if (j["shot"] | false) wantShot = true;
     if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
     if (j["ai"].is<JsonArray>()) apply(j);
-    snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\"}", (long)(j["q"] | -1L), FW, radio_id()); say(b);
+    snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); say(b);
 }
 static void rxTask(void *) {
     static char line[8192], *air = (char *)malloc(8192); size_t n = 0; bool over = false; uint32_t hello = 0, cable = 0; char b[160];

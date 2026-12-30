@@ -35,7 +35,10 @@ void radio_begin() {
     uint8_t key[WL_KEY];
     if (!load(key)) return;
     strcpy(id, "failed");
-    lock = xSemaphoreCreateMutex(); queue = xMessageBufferCreate(12288); msg = (uint8_t *)malloc(WL_BUF);
+    lock = xSemaphoreCreateMutex(); msg = (uint8_t *)malloc(WL_BUF);
+    // The queue goes in the large, slower memory, because Bluetooth itself leaves little of the fast kind.
+    static StaticMessageBuffer_t state; uint8_t *room = (uint8_t *)ps_malloc(12289);
+    if (room) queue = xMessageBufferCreateStatic(12289, room, &state);
     if (!lock || !queue || !msg || !wl_begin(key)) return;
     char name[37]; wl_id(name);
     if (!BLE.begin("FIELD-04")) return;
