@@ -111,20 +111,14 @@ jobs:
           & $f uninstall --yes; Check (-not (Test-Path $dest)) 'removed'
           exit 0
 
-  deploy-pages:
+  # Give GitHub time to index the upload while the installer tests run.
+  stage-pages:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [build, linux, windows]
+    needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      artifact: ${{ steps.stage.outputs.artifact }}
+      tag: ${{ steps.stage.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
 
@@ -144,15 +138,68 @@ jobs:
           gh release download "$tag" --pattern field04-firmware.bin --dir _site
           sed -i "s|__VERSION__|${tag#v}|g" _site/manifest.json
           python3 -m json.tool _site/manifest.json
-          echo "ready=1" >>"$GITHUB_OUTPUT"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          # Rebuilding creates a distinct upload. Retrying only deploy-pages reuses this name.
+          echo "artifact=github-pages-$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
 
       - name: Upload Pages artifact
-        if: steps.stage.outputs.ready
-        uses: actions/upload-pages-artifact@v3
+        if: steps.stage.outputs.artifact
+        uses: actions/upload-pages-artifact@v5
         with:
+          name: ${{ steps.stage.outputs.artifact }}
           path: _site
 
+  deploy-pages:
+    needs: [stage-pages, linux, windows]
+    if: needs.stage-pages.outputs.artifact
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+    steps:
+      - name: Skip an old upload if a newer release has shipped
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGED_TAG: ${{ needs.stage-pages.outputs.tag }}
+        run: |
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [[ "$latest" == "$STAGED_TAG" ]]; then
+            echo "current=1" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::Skipping $STAGED_TAG because the latest release is $latest."
+          fi
+
       - name: Deploy WebSerial flasher to GitHub Pages
-        if: steps.stage.outputs.ready
+        if: steps.check.outputs.current
         id: deployment
-        uses: actions/deploy-pages@v4
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.stage-pages.outputs.artifact }}
+
+      - name: Allow for a delayed artifact listing
+        if: steps.deployment.outcome == 'failure'
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          # A URL means Pages already accepted the deployment. Surface that failure.
+          if [[ -n "$PAGE_URL" ]]; then
+            echo "::error::Pages failed after accepting the deployment."
+            exit 1
+          fi
+          sleep 60
+
+      - name: Retry deployment once with the same upload
+        if: success() && steps.deployment.outcome == 'failure'
+        id: retry
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.stage-pages.outputs.artifact }}
