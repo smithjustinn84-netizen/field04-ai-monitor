@@ -1,32 +1,70 @@
-"""Render the three paper-plane exchanges from the compiled simulator. Requires Pillow."""
+"""Render the real panel animations. Pass --reel to export all the office scenes."""
+import argparse
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 from PIL import Image
 
+SIZE = 800, 480
+STRIDE = 800 * 480 * 2
+SCENES = (
+    "coffee", "fishing", "laser", "bubble", "sticky-note", "snack", "unplugged",
+    "tickle", "paper-war", "boss", "rave", "photocopier", "conspiracy", "resignation",
+    "catch", "duck", "air-mail", "bubble-fox", "launcher",
+)
 
-def render(sim, output):
-    size = 800, 480
-    stride = 800 * 480 * 2
-    with tempfile.TemporaryDirectory() as folder:
-        subprocess.run([str(Path(sim).resolve())], env=dict(os.environ, FIELD04_OFFICE="1"), cwd=folder, check=True)
-        with open(Path(folder) / "office.rgb565", "rb") as stream:
-            frames, durations = [], []
-            # One shared palette keeps the sky still instead of shimmering
-            # when a character's colors change. Sample the plane in flight.
-            stream.seek(32 * stride)
-            palette = Image.frombytes("RGB", size, stream.read(stride), "raw", "BGR;16").quantize(255)
-            stream.seek(0)
-            while raw := stream.read(stride):
-                frame = Image.frombytes("RGB", size, raw, "raw", "BGR;16")
+
+def read(stream):
+    raw = stream.read(STRIDE)
+    if not raw:
+        return None
+    return Image.frombytes("RGB", SIZE, raw, "raw", "BGR;16")
+
+
+def encode(paths, output):
+    # One palette per clip keeps the sky still. Sample the whole action,
+    # including small colored props, dimmed lights and the final expression.
+    strip = Image.new("RGB", (400, len(paths) * 8 * 240))
+    for index, path in enumerate(paths):
+        count = path.stat().st_size // STRIDE
+        with path.open("rb") as stream:
+            for i in range(8):
+                stream.seek(i * count // 8 * STRIDE)
+                thumb = read(stream).resize((400, 240), Image.Resampling.NEAREST)
+                strip.paste(thumb, (0, 240 * (index * 8 + i)))
+    palette = strip.quantize(255)
+    frames, durations = [], []
+    for path in paths:
+        with path.open("rb") as stream:
+            while frame := read(stream):
                 frames.append(frame.quantize(palette=palette, dither=Image.Dither.NONE))
-                # GIF delays are in centiseconds. Spread 56 ms over five frames.
-                durations.append((60, 50, 60, 50, 60)[(len(frames)-1) % 5])
-        frames[0].save(output, save_all=True, append_images=frames[1:], duration=durations, loop=0, optimize=False)
+                # Half beats take 55 ms on the panel. GIF stores centiseconds.
+                durations.append(60 if len(frames) % 2 else 50)
+    frames[0].save(output, save_all=True, append_images=frames[1:], duration=durations,
+                   loop=0, optimize=False)
+
+
+def render(sim, output, reel=False):
+    output = Path(output)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        mode = "FIELD04_REEL" if reel else "FIELD04_OFFICE"
+        subprocess.run([str(Path(sim).resolve())], env={**os.environ, mode: "1"}, cwd=tmp, check=True)
+        if not reel:
+            encode([folder / "office.rgb565"], output)
+            return
+        output.mkdir(parents=True, exist_ok=True)
+        paths = sorted(folder.glob("scene-*.rgb565"))
+        for name, path in zip(SCENES, paths, strict=True):
+            encode([path], output / (name + ".gif"))
+        encode(paths[-3:], output / "revenge.gif")
 
 
 if __name__ == "__main__":
-    render(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sim")
+    parser.add_argument("output", help="GIF path, or an output directory for --reel")
+    parser.add_argument("--reel", action="store_true")
+    render(**vars(parser.parse_args()))

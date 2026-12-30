@@ -12,14 +12,14 @@
 #include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.8"
+#define FW "field04-ai 1.9"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
 static SemaphoreHandle_t vsync, txLock, stLock;
 static state_t shared;
 static volatile bool fresh, wantShot;
-static volatile int wantPage = -1;
+static volatile int wantPage = -1, wantPlay;
 static volatile uint32_t lastRx;
 static char toastMsg[64]; static bool toastOk; static volatile bool toastNew;
 static bool lit = true, manualSleep = false;
@@ -159,6 +159,12 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
     }
     if (j["shot"] | false) wantShot = true;
     if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, OFFICE_PAGE);
+    // USB can press either existing play control for a live screen check.
+    if (!radio && j["officePlay"].is<const char *>()) {
+        const char *play = j["officePlay"];
+        if (!strcmp(play, "prank")) wantPlay = 1;
+        if (!strcmp(play, "plane")) wantPlay = 2;
+    }
     if (j["ai"].is<JsonArray>()) apply(j);
     snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); say(b);
@@ -195,8 +201,8 @@ static void sendShot() {   // the exact pixels on the panel, for checking from t
     xSemaphoreTake(txLock, portMAX_DELAY);
     Serial.setTxTimeoutMs(1000);
     if (office_visible())
-        Serial.printf("{\"evt\":\"shot\",\"bytes\":%d,\"officeFrame\":%lu,\"throwStep\":%d}\n",
-                      W * HGT * 2, (unsigned long)office_frame(), office_throw_step());
+        Serial.printf("{\"evt\":\"shot\",\"bytes\":%d,\"officeFrame\":%lu,\"throwStep\":%d,\"action\":\"%s\"}\n",
+                      W * HGT * 2, (unsigned long)office_frame(), office_throw_step(), office_action());
     else Serial.printf("{\"evt\":\"shot\",\"bytes\":%d}\n", W * HGT * 2);
     for (int i = 0; i < W * HGT * 2; i += 2048) Serial.write(p + i, 2048);
     Serial.println();
@@ -252,6 +258,7 @@ void loop() {
     if (quiet && millis() - quiet > 6000) ui_link(false);
     if (quiet && millis() - max(quiet, (uint32_t)lastRx) > 10 * 60000UL) backlight(false);   // Mac asleep or bridge stopped
     if (wantPage >= 0) { ui_show(wantPage); wantPage = -1; }
+    if (wantPlay) { office_play(wantPlay == 2); wantPlay = 0; }
     if (wantShot) { wantShot = false; sendShot(); }
     uint32_t w = lv_timer_handler();
     delay(constrain(w, 1, 10));

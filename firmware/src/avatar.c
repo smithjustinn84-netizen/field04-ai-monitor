@@ -350,9 +350,118 @@ static void celebrate(int who, uint32_t f) {
     if (who != AI_GEMINI) shine(k < 9 ? 3 : 23, 5 + k % 3, gold);
 }
 
+// Expression anchors follow the same breathing and hovering cycles as the
+// original heads. Keep the big silhouettes legible from across a desk.
+static void expression(const avatar_t *a, uint32_t f) {
+    static const int bob[] = {0, 0, 1, 2, 2, 2, 1, 0, 0, -1, -2, -2, -2, -1};
+    bool fox = a->who == AI_CLAUDE, bot = a->who == AI_CODEX;
+    int t = a->beat, d = a->direction, p = a->pose;
+    int eye = fox ? 12 + (f % 16 >= 10) : bot ? 10 + (f % 24 > 15) : 13 + bob[f / 2 % 14];
+    int x = fox ? 8 : bot ? 7 : 6, gap = fox || bot ? 9 : 10;
+    unsigned dark = fox ? 0x3c192a : 0x211636, face = fox ? 0xf37237 : bot ? 0x0b1827 : 0x9881ff;
+    unsigned iris = bot ? 0x63ffb4 : dark;
+    if (p == POSE_FOCUS || p == POSE_TYPE) return;
+    if (bot)
+        R(6, eye - 1, 16, 6, face);
+    else {
+        for (int i = 0; i < 2; i++)
+            R(x + i * gap, eye - 1, 5, 4, face);
+        R(fox ? 13 : 11, eye + 3, fox ? 5 : 6, 2, fox ? 0xfff2cc : face);
+    }
+    if (p == POSE_LIGHTS_OUT || p == POSE_BOOT) {
+        R(2, eye, 2, 4, 0x344460);
+        R(22, eye, 2, 4, 0x344460);
+        R(11, eye - 9, 4, 3, 0x527a94);
+        R(15, eye + 6, 5, 1, 0x527a94);
+        if (p == POSE_BOOT) {
+            R(7, eye, 14, 4, 0x1b867f);
+            R(8, eye + 1, 12, 2, face);
+            R(8, eye + 1, LV_MIN(12, t + 1), 2, iris);
+            if (t > 7) R(11, eye - 8, 4, 2, iris);
+        } else if (t < 4)
+            R(7 + 2 * t, eye + 2, 14 - 4 * t, 1, white);
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        int xx = x + i * gap;
+        if (p == POSE_PANIC) {
+            R(xx, eye - 1, 5, 5, white);
+            R(xx + 1 + (t / 2) % 2, eye, 2, 3, dark);
+            R(xx + (i ? 4 : 0), eye - 3, 2, 1, iris);
+        } else if (p == POSE_PEEK || p == POSE_WALK) {
+            R(xx, eye, 5, 3, bot ? iris : white);
+            R(xx + (d > 0 ? 3 : 0), eye, 2, 3, dark);
+            if (i == (d > 0))
+                R(xx, eye - 2, 4, 1, iris);
+            else
+                R(xx, eye - 1, 5, 1, iris);
+        } else if (p == POSE_GLARE) {
+            R(xx, eye + 1, 5, 1, iris);
+            for (int j = 0; j < 3; j++)
+                R(xx + (i ? 2 - j : j), eye - 1 + j, 3, 1, iris);
+        } else if (p == POSE_SQUINT) {
+            for (int j = 0; j < 3; j++)
+                R(xx + (i ? (j != 1) : (j == 1)), eye + j, 3, 1, iris);
+        } else if (p == POSE_SHY) {
+            R(xx + 1, eye + 1, 3, 2, iris);
+            R(xx + 1, eye, 3, 1, white);
+            R(xx + (i ? 2 : -1), eye + 3, 4, 1, 0xff7788);
+        } else if (p == POSE_DANCE) {
+            R(xx - 1, eye - 1, 7, 4, 0x15142c);
+            R(xx, eye + 3, 5, 1, 0x15142c);
+            R(xx, eye, 2, 1, 0x97ffff);
+            P(xx + 3, eye, 0xff75e8);
+            R(x + 5, eye, gap - 5, 1, 0x15142c);
+            int hx = i ? 24 : 0, hy = 12 + ((t / 2 + i) % 2) * 6;
+            unsigned arm = fox ? 0xff9b45 : bot ? 0xc9e3e8 : 0xc59bff;
+            R(i ? 23 : 3, hy, 2, 22 - hy, arm);
+            R(hx, hy - 1, 4, 4, arm);
+            R(hx + 1, hy - 2, 2, 2, white);
+        } else {
+            R(xx + 1, eye + 1, 3, 1, iris);
+            P(xx, eye, iris);
+            P(xx + 4, eye, iris);
+            if (p == POSE_NOM && t % 4 < 2) R(xx, eye + 3, 4, 1, 0xff9775);
+        }
+    }
+    int mx = fox ? 14 : 12, my = eye + 3;
+    if (p == POSE_PANIC) {
+        R(mx - 1, my, 4, 3, iris);
+        R(mx, my + 1, 2, 2, bot ? face : 0xff7394);
+    } else if (p == POSE_GLARE || p == POSE_SQUINT || p == POSE_SHY)
+        R(mx, my + 1, 3, 1, iris);
+    else if (p == POSE_NOM) {
+        R(mx - 1, my, 4, 1 + (t % 4 < 2), iris);
+        if (t % 4 < 2) R(mx, my + 1, 2, 1, 0xff7394);
+    } else {
+        R(mx, my + 1, 3, 1, iris);
+        P(mx + 3, my, iris);
+        if (p == POSE_DANCE || p == POSE_BLISS) P(mx - 1, my, iris);
+    }
+    if (p == POSE_WALK) {
+        // Four contacts in an eight-frame stride. Lift the passing foot.
+        R(8, 23, 14, 3, UINT32_MAX);
+        int stride = t % 4;
+        for (int i = 0; i < 2; i++) {
+            int k = (stride + i * 2) % 4;
+            int xx = 9 + 6 * i + (k == 0 ? 1 : k == 2 ? -1 : 0);
+            R(xx, 22, 4, 3 - (k == 3), 0x823437);
+            R(xx, 24 - (k == 3), 4, 1, 0x391e30);
+        }
+    }
+    if (p == POSE_SHY) {
+        R(10, 20, 4, 3, 0xffa54b);
+        R(15, 20, 4, 3, 0xffa54b);
+        R(12, 20, 2, 1, white);
+        R(15, 20, 2, 1, white);
+    }
+}
+
 static void acting(const avatar_t *a, uint32_t f) {
     int who = a->who, d = a->direction, t = a->beat;
-    if (a->pose == POSE_THROW) {
+    if (a->pose >= POSE_PEEK) {
+        expression(a, f);
+    } else if (a->pose == POSE_THROW) {
         // Winds up on the opposite side, follows through with a paw,
         // telescoping launcher or a curling tentacle.
         int hand = 14 + d * (t < 8 ? 10 - t / 2 : t == 8 ? 8 : 10);
@@ -458,14 +567,16 @@ const avatar_tile_t *avatar_tile(avatar_t *a) {
     uint32_t f = a->frame++;
     for (int y = 0; y < AV_H; y++)
         for (int x = 0; x < AV_W; x++) tile.data[y][x] = a->bg;
-    int mood = a->pose == POSE_NORMAL ? a->mood : MOOD_IDLE;
+    int mood = a->pose == POSE_NORMAL ? a->mood : a->pose == POSE_TYPE ? MOOD_WORKING : MOOD_IDLE;
     if (a->who == AI_CLAUDE)
         fox(mood, f);
     else if (a->who == AI_CODEX)
         bot(mood, f);
     else
         jelly(mood == MOOD_FINISHED || a->pose == POSE_LAUGH ? MOOD_WORKING : mood, f);
-    if (mood == MOOD_IDLE && a->pose == POSE_NORMAL && a->scale > 1) idle_play(a->who, f);
+    // The office uses the actual mug on the desk instead of a second cup.
+    if (mood == MOOD_IDLE && a->pose == POSE_NORMAL && a->scale > 1 && (a->canvas || a->who != AI_CLAUDE))
+        idle_play(a->who, f);
     if (mood == MOOD_FINISHED) celebrate(a->who, f);
     if (a->pose != POSE_NORMAL) acting(a, f);
     if (a->scale > 1) {
@@ -487,7 +598,7 @@ const avatar_tile_t *avatar_tile(avatar_t *a) {
                 R(23, 2, 3, 1, 0xA3B4DC);
             }
         }
-        if (a->low && a->mood != MOOD_ASLEEP) {
+        if (a->low && a->mood != MOOD_ASLEEP && a->pose == POSE_NORMAL) {
             int d = f / 3 % 4;
             P(3, 3 + d, 0x7FD0FF);
             R(2, 4 + d, 3, 2, 0x7FD0FF);

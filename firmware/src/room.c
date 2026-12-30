@@ -256,13 +256,7 @@ static void desk(int absent) {
     monitor(260, 154);
     plant(390, 158);
     books(370, 166, 2);
-    // Coffee cup, pencil jar and a small ringed planet on a stand.
-    box(113, 156, 12, 12, ink);
-    box(114, 157, 10, 10, 0xe56949);
-    box(114, 157, 3, 9, 0xff9a56);
-    box(114, 157, 10, 2, 0xffe9a9);
-    box(124, 159, 4, 6, 0xffbd6a);
-    box(124, 160, 3, 3, wood);
+    // Pencil jar and a small ringed planet on a stand. The mug can move.
     box(276, 150, 2, 14, 0xffb657);
     box(279, 146, 2, 16, 0x51bfad);
     box(282, 149, 2, 14, 0xf37374);

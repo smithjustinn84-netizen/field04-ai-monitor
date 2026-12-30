@@ -1,0 +1,205 @@
+// Moving hands, props and actors can cross any desk. Assemble those layers
+// on the small logical grid, then expand changed pixels only. Each bit is
+// a 16-pixel span. Two masks cover both the old and new silhouettes.
+#include "sketch.h"
+#include <string.h>
+
+static uint16_t *background, *scratch, *pixels;
+static uint32_t before[STAGE_H], touched[STAGE_H];
+static uint32_t *marks = touched;
+typedef struct {
+    avatar_tile_t tile;
+    int x, y;
+    bool mirror, valid, moved;
+} cached_t;
+static cached_t *cache;
+size_t stage_bytes(void) {
+    return STAGE_PIXELS * sizeof(uint16_t) + AI_COUNT * sizeof(cached_t);
+}
+static lv_obj_t *canvas;
+enum { SPAN = 16, COLS = 5, ROWS = 4 };
+
+void stage_init(lv_obj_t *obj, uint16_t *base, uint16_t *work, uint16_t *out) {
+    background = base;
+    scratch = work;
+    cache = (cached_t *)(work + STAGE_PIXELS);
+    pixels = out;
+    canvas = obj;
+}
+void stage_reset(int light, int off, bool dim) {
+    room_paint(background, light, off);
+    if (dim) {
+        // Shade the view on the way into the party, never the clock, status
+        // plates or touch targets. No alternating full-screen flashes.
+        for (int y = 0; y < STAGE_H; y++)
+            for (int x = 0; x < ROOM_W; x++) {
+                if (y < 44 && x >= 162 && x < 238) continue;
+                uint16_t *c = &background[y * ROOM_W + x];
+                *c = ((*c & 0xf7de) >> 1) + 0x0003;
+            }
+    }
+    memcpy(scratch, background, STAGE_PIXELS * sizeof *scratch);
+    memset(touched, 0, sizeof touched);
+    for (int i = 0; i < AI_COUNT; i++)
+        cache[i].valid = false;
+    for (int y = 0; y < ROOM_H; y++) {
+        uint16_t *line = pixels + y * 1600;
+        for (int x = 0; x < ROOM_W; x++)
+            line[2 * x] = line[2 * x + 1] = background[y * ROOM_W + x];
+        memcpy(line + 800, line, 1600);
+    }
+    lv_obj_invalidate(canvas);
+}
+
+static void stage_begin(void) {
+    for (int y = 0; y < STAGE_H; y++) {
+        uint32_t mask = before[y] = touched[y];
+        touched[y] = 0;
+        while (mask) {
+            int start = __builtin_ctz(mask);
+            int count = __builtin_ctz(~(mask >> start)); // 25 spans in a row, never 32.
+            int at = y * ROOM_W + start * SPAN;
+            memcpy(scratch + at, background + at, count * SPAN * sizeof *scratch);
+            mask &= ~((1u << (start + count)) - 1u);
+        }
+    }
+}
+
+void paint(int x, int y, int w, int h, unsigned color) {
+    int right = LV_MIN(ROOM_W, x + w), bottom = LV_MIN(STAGE_H, y + h);
+    x = LV_MAX(x, 0);
+    y = LV_MAX(y, 0);
+    if (x >= right || y >= bottom) return;
+    const uint16_t rgb = ((color >> 8) & 0xf800) | ((color >> 5) & 0x7e0) | ((color >> 3) & 31);
+    const uint32_t mask = (1u << ((right + SPAN - 1) / SPAN)) - (1u << (x / SPAN));
+    for (; y < bottom; y++) {
+        marks[y] |= mask;
+        uint16_t *line = scratch + y * ROOM_W;
+        for (int i = x; i < right; i++)
+            line[i] = rgb;
+    }
+}
+
+// Long flights and blinks should not reread every actor from external RAM.
+// Keep unchanged rows on the logical canvas. Clear changed rows *before*
+// drawing the scenery in front of the window but behind the characters.
+static void erase(int x, int y, int w, int h) {
+    int r = LV_MIN(ROOM_W, x + w), b = LV_MIN(169, y + h);
+    x = LV_MAX(x, 0);
+    y = LV_MAX(y, 0);
+    if (r <= x || b <= y) return;
+    uint32_t mask = (1u << ((r + SPAN - 1) / SPAN)) - (1u << (x / SPAN));
+    for (; y < b; y++) {
+        before[y] |= mask;
+        memcpy(scratch + y * ROOM_W + x, background + y * ROOM_W + x, (r - x) * sizeof *scratch);
+    }
+}
+
+static void prepare_actor(int i) {
+    cached_t *old = &cache[i];
+    player_t a = show.body[i];
+    int x = a.x - 42, y = a.y - 39;
+    bool moved = !old->valid || x != old->x || y != old->y || old->mirror != a.mirror;
+    if (old->valid && moved) erase(old->x, old->y, 3 * AV_W, 3 * AV_H);
+    const avatar_tile_t *tile = avatar_tile(a.av);
+    for (int j = 0; j < AV_H; j++) {
+        size_t len = sizeof tile->data[j];
+        if (!moved && !memcmp(tile->data[j], old->tile.data[j], len)) continue;
+        if (!moved) {
+            int first = 0, last = AV_W - 1;
+            while (tile->data[j][first] == old->tile.data[j][first])
+                first++;
+            while (tile->data[j][last] == old->tile.data[j][last])
+                last--;
+            int left = a.mirror ? AV_W - 1 - last : first;
+            erase(x + 3 * left, y + 3 * j, 3 * (last - first + 1), 3);
+        }
+        memcpy(old->tile.data[j], tile->data[j], len);
+    }
+    old->x = x;
+    old->y = y;
+    old->mirror = a.mirror;
+    old->valid = true;
+    old->moved = moved;
+}
+static void stamp_actor(int i) {
+    const cached_t *a = &cache[i];
+    int left = LV_MAX(0, a->x), right = LV_MIN(ROOM_W, a->x + 3 * AV_W);
+    if (right <= left) return;
+    uint32_t mask = (1u << ((right + SPAN - 1) / SPAN)) - (1u << (left / SPAN));
+    for (int y = 0; y < AV_H; y++) {
+        int top = a->y + 3 * y;
+        if (top >= 169) break;
+        uint32_t dirty = a->moved ? mask : 0;
+        for (int j = LV_MAX(0, top); !a->moved && j < top + 3; j++)
+            dirty |= (touched[j] | before[j]) & mask;
+        if (!dirty) continue;
+        int start_px = SPAN * __builtin_ctz(dirty), end_px = SPAN * (32 - __builtin_clz(dirty));
+        for (int x = 0; x < AV_W;) {
+            unsigned c = a->tile.data[y][x];
+            int end = x + 1;
+            while (end < AV_W && a->tile.data[y][end] == c)
+                end++;
+            int start = a->mirror ? AV_W - end : x;
+            if (c != UINT32_MAX) {
+                int l = a->x + start * 3, r = LV_MIN(end_px, l + 3 * (end - x));
+                l = LV_MAX(start_px, l);
+                if (r > l) paint(l, top, r - l, LV_MIN(3, 169 - top), c);
+            }
+            x = end;
+        }
+    }
+}
+void cast(void) {
+    stage_begin();
+    for (int i = 0; i < AI_COUNT; i++)
+        if (!(show.absent & SEAT(i))) prepare_actor(i);
+    atmosphere();
+    if (show.gag.kind == RAVE) disco_lights();
+    // Actor pixels are retained. Only temporary props go on the list
+    // of spans that will be restored at the next frame.
+    marks = before;
+    for (int i = 0; i < AI_COUNT; i++)
+        if (!(show.absent & SEAT(i))) stamp_actor(i);
+    marks = touched;
+}
+
+void stage_present(void) {
+    // Coalesce into at most 20 invalidations. LVGL copies every invalidated
+    // rectangle between the two real RGB buffers, even if only a paw moved.
+    lv_area_t areas[ROWS][COLS];
+    for (int j = 0; j < ROWS; j++)
+        for (int i = 0; i < COLS; i++)
+            areas[j][i] = (lv_area_t){ROOM_W, STAGE_H, -1, -1};
+    for (int y = 0; y < STAGE_H; y++) {
+        uint32_t mask = touched[y] | before[y];
+        while (mask) {
+            int start = __builtin_ctz(mask) * SPAN;
+            mask &= mask - 1;
+            const uint16_t *line = scratch + y * ROOM_W;
+            uint16_t *out = pixels + y * 1600;
+            int left = ROOM_W, right = -1;
+            for (int x = start; x < start + SPAN; x++) {
+                uint16_t v = line[x];
+                uint16_t *p = out + 2 * x;
+                if (v == p[0]) continue;
+                p[0] = p[1] = p[800] = p[801] = v;
+                if (x < left) left = x;
+                right = x;
+            }
+            if (right < 0) continue;
+            lv_area_t *a = &areas[y / (STAGE_H / ROWS)][start / (ROOM_W / COLS)];
+            a->x1 = LV_MIN(a->x1, left);
+            a->x2 = LV_MAX(a->x2, right);
+            a->y1 = LV_MIN(a->y1, y);
+            a->y2 = y;
+        }
+    }
+    for (int j = 0; j < ROWS; j++)
+        for (int i = 0; i < COLS; i++) {
+            lv_area_t a = areas[j][i];
+            if (a.x2 < 0) continue;
+            lv_area_t rect = {2 * a.x1, 2 * a.y1, 2 * a.x2 + 1, 2 * a.y2 + 1};
+            lv_obj_invalidate_area(canvas, &rect);
+        }
+}

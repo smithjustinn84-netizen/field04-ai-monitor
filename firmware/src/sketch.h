@@ -1,0 +1,45 @@
+#pragma once
+#include "stage.h"
+
+// One prop grid unit is a pair of display pixels. A face pixel occupies
+// three units. Anchor props to these positions even when a body is moving.
+enum { FOX = AI_CLAUDE, BOT = AI_CODEX, JELLY = AI_GEMINI };
+enum { INK = 0x14132c, CREAM = 0xfff7dc, GOLD = 0xffc44f, CYAN = 0x74efff, PINK = 0xff80cf, MINT = 0x65ffbf };
+enum { QUESTION, BANG, LOVE, ANGER, DOTS, IDEA, PORTRAIT };
+typedef struct {
+    avatar_t *av;
+    int x, y;
+    bool mirror;
+} player_t;
+typedef struct {
+    prank_t gag;
+    int t, sub, absent;
+    uint32_t frame;
+    player_t body[AI_COUNT];
+} sketch_t;
+extern sketch_t show;
+
+int lerp(int a, int b, int t, int span);
+int arc(int height, int t, int span);
+int wave(int t);
+void act(int who, int pose, int dir, int t, int dx, int dy);
+void cast(void);
+void atmosphere(void);
+void disco_lights(void);
+void star(int x, int y, int r, unsigned c);
+void stroke(int x, int y, int u, int v, int size, unsigned color);
+void disc(int x, int y, int r, unsigned c);
+void burst(int x, int y, int t, unsigned c);
+void emote(int who, int what, int t);
+void hand(int who, int x, int y, int end_x, int end_y, int bend);
+void coffee_cup(int x, int y, int phase);
+void plane(int x, int y, int dir, int pitch, int size, bool trail);
+void page(int x, int y, int tilt, bool copy);
+void bubble(int x, int y, int r);
+void bubbles(int x, int y, int t);
+void paper_spray(int x, int y, int t, int dir);
+void shadow(int x, int y, int w);
+
+void desk_sketch(void);
+void group_sketch(void);
+void plane_sketch(void);

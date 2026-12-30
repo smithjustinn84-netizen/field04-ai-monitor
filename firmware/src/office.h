@@ -18,6 +18,8 @@ void office_sync(const state_t *s, bool alert);
 void office_tick(void);
 uint32_t office_frame(void);
 int office_throw_step(void);
+void office_play(bool plane_only);
+const char *office_action(void);
 #ifdef __cplusplus
 }
 #endif

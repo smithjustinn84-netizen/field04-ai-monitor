@@ -129,9 +129,13 @@ Boards with firmware older than 1.2 keep three columns and say "Not installed" i
 
 ![Claude, Codex and Gemini at their desks at dusk](preview/office.png)
 
-Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap anywhere outside the alerts and **Toss plane** button to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
+Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap the center footer to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
 
-With two or more agents working or idle, tap **Toss plane** for an immediate exchange. Left alone, the first toss starts after 15 seconds and later ones happen about every 80–120 seconds. A question or alert stops the game. Sleeping agents and empty desks sit it out.
+With at least two agents working or idle, tap **Prank** for a surprise or **Toss plane** for air mail. Tap **Boss!** mid-prank to catch the crew slacking. Tapping the room also returns to the previous page, with a brief double take if you catch them playing ball.
+
+On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet in the office. Claude will do almost anything for coffee. Codex can build a paper-plane launcher. Gemini can grab a cursor or put a coworker in a bubble. Some scenes need all three agents, and the disco ball only drops at night.
+
+Look for a tiny portrait before payback. The crew remembers who actually got hit, even if you leave the office. A catch earns no grudge. Scores fade after twelve other events, clear on reboot and never chain off a retaliation. Only working and idle agents participate. An alert or a pending question stops the action. The jokes never send commands or change agent status.
 
 The office and dashboard share the same live state. **Your turn** means a recorded question or plan approval. It takes priority over work in another chat. A completed turn gets a **Finished** animation for 30 seconds. For Gemini, the bridge infers completion from a running chat going quiet, excluding known failures and cancellations. The bridge treats a task with no recorded activity for 15 minutes as idle and puts agents to sleep after six hours of inactivity. An unresolved recorded question stays visible while the chat remains on the recent list.
 
@@ -224,7 +228,7 @@ The bridge reads usage and chat titles from files that Claude Code, Codex and An
 - `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
-- `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer.
+- `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for every scene and a reproducible revenge sequence. The simulator also checks randomized scheduling, grudge expiry, touch controls, interruption and frame cleanup.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).
 - `install.sh`: the one-line install, which downloads the latest release.

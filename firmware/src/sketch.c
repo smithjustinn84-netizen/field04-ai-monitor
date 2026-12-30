@@ -1,0 +1,367 @@
+// Pixel props and camera. The same code paints the simulator and the panel.
+// Only these short reactions override a pose. Never write to an agent's mood.
+#include "sketch.h"
+#include <stdlib.h>
+
+sketch_t show;
+
+int lerp(int a, int b, int t, int span) {
+    return t <= 0 ? a : t >= span ? b : a + (b - a) * t / span;
+}
+int arc(int height, int t, int span) {
+    return t <= 0 || t >= span ? 0 : 4 * height * t * (span - t) / (span * span);
+}
+int wave(int t) {
+    static const int ripple[] = {0, 2, 3, 4, 4, 3, 2, 0, -2, -3, -4, -4, -3, -2};
+    return ripple[(unsigned)t % 14];
+}
+void star(int x, int y, int r, unsigned c) {
+    paint(x - r, y - 1, 2 * r + 1, 2, c);
+    paint(x - 1, y - r, 2, 2 * r + 1, c);
+    paint(x - 1, y - 1, 3, 3, CREAM);
+}
+void stroke(int x, int y, int u, int v, int size, unsigned c) {
+    int len = LV_MAX(abs(x - u), abs(y - v));
+    if (!len) {
+        paint(x - size / 2, y - size / 2, size, size, c);
+        return;
+    }
+    for (int i = 0; i <= len; i++)
+        paint(x + (u - x) * i / len - size / 2, y + (v - y) * i / len - size / 2, size, size, c);
+}
+void disc(int x, int y, int r, unsigned c) {
+    int w = r;
+    for (int j = 0; j <= r; j++) {
+        while (w * w + j * j > r * r)
+            w--;
+        paint(x - w, y - j, 2 * w + 1, 1, c);
+        if (j) paint(x - w, y + j, 2 * w + 1, 1, c);
+    }
+}
+void shadow(int x, int y, int w) {
+    paint(x - w, y, 2 * w, 2, 0x713347);
+    paint(x - w + 3, y + 2, 2 * w - 6, 1, 0x8b413d);
+}
+void burst(int x, int y, int t, unsigned c) {
+    if (t < 0 || t > 6) return;
+    for (int i = -1; i <= 1; i++)
+        for (int j = -1; j <= 1; j++)
+            if (i || j) {
+                int r = (i * j ? 5 : 7) + t * (i * j ? 3 : 4);
+                int reach = 6 - t;
+                stroke(x + i * r, y + j * r, x + i * (r + reach), y + j * (r + reach), t < 4 ? 3 : 2,
+                       i * j ? CREAM : c);
+            }
+}
+void emote(int who, int what, int t) {
+    player_t a = show.body[who];
+    int d = a.x > 350 ? -1 : a.x < 50 ? 1 : a.av->direction;
+    int x = a.x + d * 28, y = LV_MAX(58, a.y - 49 - LV_MIN(4, t));
+    // A tiny outlined speech puff with a pointed tail.
+    int w = what == DOTS ? 15 : 12;
+    for (int i = 0; i < 2; i++) {
+        unsigned c = i ? CREAM : INK;
+        int dx = w - 2 * i, dy = 12 - 2 * i;
+        paint(x - dx, y - dy + 4, 2 * dx + 1, 2 * dy - 7, c);
+        paint(x - dx + 4, y - dy, 2 * dx - 7, 2 * dy + 1, c);
+        paint(x - dx + 2, y - dy + 2, 2 * dx - 3, 2 * dy - 3, c);
+        for (int j = 0; j < 6 - 2 * i; j++)
+            paint(x - d * 6 - 3 + j / 2, y + dy - 1 + j, 7 - j, 1, c);
+    }
+    if (what == QUESTION) {
+        paint(x - 3, y - 7, 7, 2, INK);
+        paint(x - 5, y - 5, 3, 3, INK);
+        paint(x + 2, y - 5, 3, 4, INK);
+        paint(x - 1, y - 2, 5, 3, INK);
+        paint(x - 1, y, 3, 3, INK);
+        paint(x - 1, y + 5, 3, 3, INK);
+    } else if (what == BANG) {
+        paint(x - 2, y - 7, 5, 9, 0xd93047);
+        paint(x - 2, y + 4, 5, 4, 0xd93047);
+    } else if (what == LOVE) {
+        paint(x - 6, y - 5, 5, 3, 0xe5385f);
+        paint(x + 2, y - 5, 5, 3, 0xe5385f);
+        paint(x - 7, y - 3, 15, 4, 0xe5385f);
+        for (int j = 1; j <= 6; j++)
+            paint(x - 7 + j, y + j, 15 - j * 2, 1, 0xe5385f);
+        paint(x - 5, y - 4, 3, 2, 0xffaaaa);
+    } else if (what == ANGER) {
+        for (int i = -1; i <= 1; i += 2)
+            for (int j = -1; j <= 1; j += 2) {
+                stroke(x + 2 * i, y + 6 * j, x + 2 * i, y + 2 * j, 3, 0xdd2d4e);
+                stroke(x + 2 * i, y + 2 * j, x + 6 * i, y + 2 * j, 3, 0xdd2d4e);
+            }
+    } else if (what == IDEA) {
+        disc(x, y - 2, 6, INK);
+        disc(x, y - 2, 4, GOLD);
+        paint(x - 2, y + 4, 5, 2, INK);
+        paint(x - 2, y - 4, 3, 3, CREAM);
+    } else if (what == PORTRAIT) {
+        // The culprit's face in a thought bubble connects the two scenes.
+        static const char *const mugshots[] = {"2.......2"
+                                               "22.....22"
+                                               "223333322"
+                                               "233333332"
+                                               "231333132"
+                                               "433333334"
+                                               ".4441444."
+                                               "..24442.."
+                                               "...555...",
+                                               "....4...."
+                                               "....2...."
+                                               ".2333332."
+                                               "321111123"
+                                               "314111413"
+                                               "314111413"
+                                               "321141123"
+                                               ".2333332."
+                                               "...222...",
+                                               "....4...."
+                                               "..33333.."
+                                               ".3222223."
+                                               "322222222"
+                                               "221222122"
+                                               "222212222"
+                                               ".5222225."
+                                               "..2.2.2.."
+                                               ".5..5..5."};
+        static const unsigned colors[][6] = {{0, INK, 0xac4338, 0xff802e, 0xffcf8b, 0xdb2c43},
+                                             {0, INK, 0x497395, 0xbad1de, MINT, 0},
+                                             {0, INK, 0x9879f4, 0x5cb0ff, GOLD, PINK}};
+        int id = show.gag.to;
+        for (int j = 0; j < 9; j++)
+            for (int i = 0; i < 9; i++) {
+                int v = mugshots[id][j * 9 + i] - '0';
+                if (v > 0) paint(x - 9 + 2 * i, y - 9 + 2 * j, 2, 2, colors[id][v]);
+            }
+    } else
+        for (int j = -1; j <= 1; j++)
+            if (t >= 2 * (j + 1)) paint(x + 6 * j - 1, y, 3, 3, INK);
+}
+
+// Telescoping steel rings, a fur sleeve, or a pulsing ribbon of suckers.
+// Bend is measured up from the straight path, also for a leftward reach.
+void hand(int who, int x, int y, int u, int v, int bend) {
+    static const unsigned shade[] = {0x9b3634, 0x38546b, 0x522996};
+    static const unsigned fill[] = {0xff823e, 0xaccfe1, 0xb592ff};
+    static const unsigned light[] = {0xffca77, 0xedfffc, 0xf7b8ff};
+    int dx = u - x, dy = v - y, n = LV_MAX(1, LV_MAX(abs(dx), abs(dy)));
+    for (int i = 0; i <= n; i += 2) {
+        int a = x + dx * i / n, b = y + dy * i / n - arc(bend, i, n);
+        if (who == JELLY) b += wave(i / 3 + show.t) * LV_MIN(10, LV_MIN(i, n - i)) / 10;
+        bool joint = who == BOT && i % 10 < 4;
+        paint(a - 1, b - (joint ? 6 : 4), 3, joint ? 13 : 10, INK);
+        paint(a - 1, b - 3, 3, 8, shade[who]);
+        paint(a - 1, b - 3, 3, 5, joint ? 0x537891 : fill[who]);
+        paint(a - 1, b - 3, 3, 1, light[who]);
+        if (who == JELLY && i % 8 == 0) paint(a - 1, b + 2, 3, 2, PINK);
+    }
+    disc(u, v, 8, INK);
+    disc(u, v, 6, shade[who]);
+    disc(u, v - 1, 5, fill[who]);
+    if (who == BOT) {
+        int d = u > x ? 1 : -1;
+        for (int s = -1; s <= 1; s += 2) {
+            stroke(u, v + 4 * s, u + 7 * d, v + 5 * s, 5, INK);
+            stroke(u, v + 4 * s, u + 7 * d, v + 5 * s, 3, light[who]);
+        }
+        paint(u - 2, v - 2, 5, 5, MINT);
+    } else {
+        for (int i = -1; i <= 1; i++)
+            paint(u + 4 * i - 1, v - 5, 3, 4, light[who]);
+        if (who == JELLY) star(u, v, 3, CREAM);
+    }
+}
+void coffee_cup(int x, int y, int phase) {
+    paint(x + 6, y - 6, 8, 12, INK);
+    paint(x + 6, y - 4, 6, 8, 0xffb464);
+    paint(x + 6, y - 2, 4, 4, INK);
+    paint(x - 9, y - 9, 18, 17, INK);
+    paint(x - 7, y - 7, 14, 14, 0xcf4a3c);
+    paint(x - 7, y - 6, 11, 11, 0xff8752);
+    paint(x - 9, y - 9, 18, 3, CREAM);
+    paint(x - 6, y - 8, 12, 2, 0x844735);
+    paint(x - 4, y - 3, 3, 3, CREAM);
+    paint(x + 1, y - 3, 3, 3, CREAM);
+    paint(x - 3, y, 6, 2, CREAM);
+    paint(x - 1, y + 2, 2, 2, CREAM);
+    for (int k = 0; k < 2; k++) {
+        int py = (phase + 7 * k) % 15, px = x - 3 + 5 * k + wave(py) / 2;
+        paint(px, y - 10 - py, 2, 3, 0xffefd0);
+        if (py > 3) paint(px - 1, y - 7 - py, 2, 2, 0xffcca4);
+    }
+}
+void plane(int x, int y, int d, int pitch, int size, bool trail) {
+    // Size in half grid units. Pleated wing and gold fold read at both sizes.
+    static const char art[11][22] = {"11111................", ".122211111...........", "..1222222211111......",
+                                     "...12222222222211111.", "....13333333333333331", "...13444444444441111.",
+                                     "..13444444411111.....", ".1333444111..........", "111.1341.............",
+                                     ".....131.............", "......1.............."};
+    const unsigned pal[] = {0, INK, 0xfffae5, 0xe8aa57, 0x92d6ff};
+    if (trail)
+        for (int k = 0; k < 2; k++) {
+            int dx = 6 * size;
+            stroke(x - d * dx, y - size * pitch / 2 - 3 + 6 * k, x - d * (dx + 8 - 3 * k),
+                   y - size * pitch / 2 - 3 + 6 * k, 2, k ? GOLD : CREAM);
+        }
+    for (int j = 0; j < 11; j++)
+        for (int i = 0; i < 21; i++)
+            if (art[j][i] != '.') {
+                int dx = (i - 10) * size / 2, dy = (j - 5) * size / 2 + pitch * dx / 10;
+                paint(x + d * dx, y + dy, (size + 1) / 2, (size + 1) / 2, pal[art[j][i] - '0']);
+            }
+}
+void page(int x, int y, int tilt, bool copy) {
+    int w = copy ? 14 : 9, h = copy ? 17 : 11;
+    for (int j = -h; j <= h; j++) {
+        int xx = x - w + j * tilt / h;
+        paint(xx, y + j, 2 * w + 1, 1, INK);
+        if (j > -h + 1 && j < h - 1) paint(xx + 2, y + j, 2 * w - 3, 1, j < -h + 5 ? 0xffd983 : CREAM);
+        if (!copy && j >= -4 && j % 4 == 0 && j <= 4) paint(xx + 4, y + j, 9 - (j == 4 ? 3 : 0), 1, 0x6a91af);
+    }
+    if (copy) {
+        // The fox's two triangular ears, pale cheek tufts and startled eyes.
+        for (int j = 0; j < 7; j++) {
+            paint(x - 9, y - 8 + j, j + 2, 1, 0xa04f40);
+            paint(x + 8 - j, y - 8 + j, j + 2, 1, 0xa04f40);
+        }
+        paint(x - 9, y - 2, 19, 8, 0xec7e44);
+        paint(x - 6, y - 4, 13, 12, 0xff9456);
+        for (int i = -1; i <= 1; i += 2) {
+            paint(x + 4 * i - 1, y, 3, 4, INK);
+            paint(x + 6 * i - 3, y + 5, 6, 3, 0xffdda2);
+        }
+        paint(x - 1, y + 5, 3, 2, INK);
+        paint(x - 5, y + 11, 11, 1, 0x537891);
+    }
+}
+void paper_spray(int x, int y, int t, int d) {
+    for (int i = 0; i < 8; i++) {
+        int k = t - i % 4;
+        if (k < 0 || k > 21) continue;
+        int speed = 2 + (i * 5) % 4;
+        int xx = x + d * ((i % 3 == 0 ? -1 : 1) * speed * k + wave(k + i));
+        int yy = y - (11 + i % 5) * k + 3 * k * k / 4;
+        if (xx > 145) xx = 145 - (xx - 145) / 2;
+        page(xx, yy, wave(k + 3 * i), false);
+    }
+}
+void bubble(int x, int y, int r) {
+    if (r < 2) return;
+    int width = r, thickness = r > 15 ? 3 : 1;
+    for (int i = 0; i <= r; i++) {
+        while (width * width + i * i > r * r)
+            width--;
+        for (int d = -1; d <= 1; d += 2)
+            for (int k = 0; k < 2; k++) {
+                int a = k ? i : width, b = k ? width : i;
+                paint(x - d * a - thickness / 2, y - b, thickness, thickness, d > 0 ? CREAM : CYAN);
+                paint(x - d * a - thickness / 2, y + b, thickness, thickness, d > 0 ? CYAN : PINK);
+            }
+    }
+    if (r > 16) {
+        int xx = x - r * 7 / 10, yy = y - r * 6 / 10;
+        stroke(xx - 3, yy + 5, xx + 4, yy - 3, 4, 0xfffcf9);
+        disc(xx + 10, yy - 6, 2, CREAM);
+        stroke(x + r * 7 / 10, y + r / 2, x + r * 6 / 10, y + r * 6 / 10, 3, 0xffbcfa);
+    } else
+        paint(x - r / 2, y - r / 2, 2, 2, CREAM);
+}
+void bubbles(int x, int y, int t) {
+    for (int k = 0; k < 5; k++) {
+        int age = (t + 5 * k) % 22;
+        bubble(x + (k % 2 ? 1 : -1) * (18 + k * 4) + wave(age), y - age * 3, 3 + k % 3 * 2);
+    }
+}
+
+void act(int who, int pose, int dir, int t, int dx, int dy) {
+    player_t *a = &show.body[who];
+    a->x = DESK_X(who) + dx;
+    a->y = 129 + dy;
+    a->av->pose = pose;
+    a->av->direction = dir;
+    a->av->beat = LV_MAX(0, t);
+}
+static bool sipping(void) {
+    return !show.gag.kind && !(show.absent & SEAT(FOX)) && show.body[FOX].av->mood == MOOD_IDLE &&
+           (show.frame + 29) % 107 < 22;
+}
+void atmosphere(void) {
+    for (int i = 0; i < 2; i++) {
+        int x = i ? 250 : 96, y = i ? 56 : 47;
+        if ((show.frame + i * 7) % 21 < 4) paint(x - 1, y, 3, 1, 0xfff0a4);
+        if (!(show.absent & SEAT(BOT)) && show.body[BOT].av->mood == MOOD_WORKING && show.frame % 8 < 4 &&
+            show.gag.kind != FISHING)
+            paint(i ? 268 : 148, 141, 2, 2, MINT);
+    }
+    shadow(119, 167, 11);
+    if (show.gag.kind != COFFEE && show.gag.kind != QUIT && !sipping()) coffee_cup(119, 159, show.frame % 15);
+}
+
+bool sketch_smooth(prank_t p, int t) {
+    // Keep the character beats at nine fps. Only moving projectiles and
+    // fast grabs get an extra in-between drawing on the 55ms timer.
+    switch (p.kind) {
+    case PLANE:
+        return t >= 10 && t < prank_impact(p) + 7;
+    case PLOT:
+        return t >= 21 && t < 40;
+    case LAUNCHER:
+        return t >= 28 && t < 63;
+    case WAR:
+        return t >= 9 && t < 66;
+    case COPIER:
+        return t >= 26 && t < 49;
+    case BOSS:
+        return t < 25;
+    case BUBBLE:
+        return t >= 7 && t < 43;
+    case TICKLE:
+        return t >= 31 && t < 38;
+    case SNACK:
+        return t >= 7 && t < 28;
+    case LASER:
+        return t >= 8 && t < 40;
+    default:
+        return false;
+    }
+}
+void draw_sketch(prank_t p, int beat, int half, uint32_t frame, avatar_t actors[AI_COUNT], int absent) {
+    show = (sketch_t){.gag = p, .t = beat, .sub = beat * 2 + half, .frame = frame, .absent = absent};
+    for (int i = 0; i < AI_COUNT; i++) {
+        show.body[i].av = &actors[i];
+        actors[i].frame = frame + 11 * i + 1;
+        act(i, p.cast & SEAT(i) ? POSE_FOCUS : POSE_NORMAL, i == JELLY ? -1 : 1, beat, 0, 0);
+    }
+    switch (p.kind) {
+    case QUIET: {
+        bool sip = sipping();
+        int k = (frame + 29) % 107;
+        if (sip) act(FOX, k >= 6 && k < 16 ? POSE_BLISS : POSE_PEEK, 1, k, 0, 0);
+        cast();
+        if (sip) {
+            int reach = lerp(0, 48, k, 6) - lerp(0, 48, k - 15, 6);
+            hand(FOX, 87, 150, 119 - reach + 11, 159 - reach / 2, 3);
+            coffee_cup(119 - reach, 159 - reach / 2, frame % 15);
+        }
+        break;
+    }
+    case PLANE:
+    case WAR:
+    case LAUNCHER:
+    case PLOT:
+        plane_sketch();
+        break;
+    case BOSS:
+    case RAVE:
+    case COPIER:
+    case QUIT:
+        group_sketch();
+        break;
+    default:
+        desk_sketch();
+        break;
+    }
+    if (p.payback && beat < 8) emote(p.from, PORTRAIT, beat);
+    stage_present();
+}

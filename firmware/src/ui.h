@@ -38,7 +38,9 @@ void ui_show(int page);
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c
-enum { POSE_NORMAL, POSE_THROW, POSE_TRACK, POSE_HIT, POSE_LAUGH };
+enum { POSE_NORMAL, POSE_THROW, POSE_TRACK, POSE_HIT, POSE_LAUGH,
+       POSE_PEEK, POSE_GLARE, POSE_PANIC, POSE_BLISS, POSE_NOM, POSE_SQUINT,
+       POSE_LIGHTS_OUT, POSE_BOOT, POSE_TYPE, POSE_DANCE, POSE_WALK, POSE_SHY, POSE_FOCUS };
 typedef struct {
     lv_obj_t *canvas;
     uint16_t *buf;
