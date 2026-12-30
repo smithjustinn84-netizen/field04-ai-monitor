@@ -1,23 +1,9 @@
 // FIELD-04 AI center: four pages at 800x480. Shared by the board and the Mac preview.
-#include "ui.h"
+#include "widgets.h"
+#include "report.h"
 #include "office.h"
 #include <stdio.h>
 #include <string.h>
-LV_FONT_DECLARE(font_16) LV_FONT_DECLARE(font_20) LV_FONT_DECLARE(font_28) LV_FONT_DECLARE(font_44)
-
-#define C_BG 0x0B111C
-#define C_LINE 0x2C394C
-#define C_TRACK 0x303E51
-#define C_BTN 0x202E40
-#define C_TEXT 0xF2F6FF
-#define C_DIM 0xACBBD0
-#define C_WARN 0xF5B942
-#define C_BAD 0xF2664F
-#define C_MAC 0x66CAFF
-#define C_CARD 0x162131
-#define C_WAIT 0xFFD166
-static const uint32_t ACC[AI_COUNT] = {0xFF9870, 0x5FE0B0, 0xA5ADFF};
-static const char *NAME[AI_COUNT] = {"Claude", "Codex", "Gemini"};
 static const char *APP[AI_COUNT] = {"Claude", "ChatGPT", "Antigravity"};
 static const char *TAB[4] = {"AI", "Sessions", "Mac", "Controls"};
 
@@ -26,7 +12,7 @@ static void (*sleep_cb)(void);
 static state_t S;
 static bool have, live, office_ready;
 static int cur_page;
-static lv_obj_t *b_lock, *b_office;
+static lv_obj_t *b_lock, *b_office, *b_inbox, *b_forecast;
 static const char *host(const char *mac, const char *pc) { return S.pc ? pc : mac; }
 static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep, *b_focus_hdr, *toast, *body;
 static lv_timer_t *toast_timer;
@@ -35,7 +21,7 @@ typedef struct { lv_obj_t *label, *value, *bar; int w; } meter_t;
 static struct { avatar_t av; lv_obj_t *box, *name, *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
 static struct { lv_obj_t *row, *title, *sub, *bar, *pct, *st; avatar_t av; } row[MAX_SES];
 static lv_obj_t *ses_empty, *ai_empty, *strip[5];
-static struct { lv_obj_t *box, *what, *title; avatar_t av; int id, closed; } al;
+static struct { lv_obj_t *box, *what, *title; avatar_t av; int id, closed, pressed; } al;
 static int ai_off;  // one bit for each agent that is hidden
 static lv_obj_t *m_cpu, *chart, *m_top[MAX_TOP], *m_topv[MAX_TOP], *m_net;
 static lv_chart_series_t *ser;
@@ -51,37 +37,20 @@ static struct {
     avatar_t av;
     lv_obj_t *panel, *name, *summary, *tabs[2], *back, *prev, *next, *page_no;
     lv_obj_t *empty, *hint, *focus, *full_project, *full_title, *full_status;
+    lv_obj_t *open, *read, *all_read, *mail;
     struct { lv_obj_t *box, *project, *title, *state, *age; } rows[THREAD_ROWS];
     thread_row_t expanded;
 } desk = {.who = -1};
+enum { INBOX = AI_COUNT };
+static int pressed_key;
 static void close_desk(bool notify);
+static void close_report(bool restore);
+static void open_report(bool awards);
+static void update_report(void);
+static void on_forecast(lv_event_t *e);
+static lv_obj_t *report;
+static bool report_office, report_awards;
 
-static lv_color_t H(uint32_t c) { return lv_color_hex(c); }
-static uint32_t level(int pct, uint32_t normal) { return pct >= 90 ? C_BAD : pct >= 75 ? C_WARN : normal; }
-
-static lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h) {
-    lv_obj_t *o = lv_obj_create(p);
-    lv_obj_remove_style_all(o);
-    lv_obj_set_pos(o, x, y); lv_obj_set_size(o, w, h);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-    return o;
-}
-static lv_obj_t *fill(lv_obj_t *p, int x, int y, int w, int h, uint32_t c, int r) {
-    lv_obj_t *o = box(p, x, y, w, h);
-    lv_obj_set_style_bg_color(o, H(c), 0); lv_obj_set_style_bg_opa(o, 255, 0); lv_obj_set_style_radius(o, r, 0);
-    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-    return o;
-}
-static lv_obj_t *text(lv_obj_t *p, int x, int y, int w, const lv_font_t *f, uint32_t c, lv_text_align_t al, const char *s) {
-    lv_obj_t *l = lv_label_create(p);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_pos(l, x, y); lv_obj_set_size(l, w, lv_font_get_line_height(f));
-    lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, H(c), 0); lv_obj_set_style_text_align(l, al, 0);
-    lv_label_set_text(l, s);
-    return l;
-}
-static void set(lv_obj_t *l, const char *s) { if (strcmp(lv_label_get_text(l), s)) lv_label_set_text(l, s); }
-static void tint(lv_obj_t *l, uint32_t c) { lv_obj_set_style_text_color(l, H(c), 0); }
 static lv_obj_t *bar(lv_obj_t *p, int x, int y, int w, int h, uint32_t c) {
     lv_obj_t *b = lv_bar_create(p);
     lv_obj_remove_style_all(b);
@@ -111,15 +80,22 @@ static void meter_place(meter_t *m, int x, int y, int w) {
     lv_obj_set_pos(m->value, x + w - 56, y - 3);
     lv_obj_set_pos(m->bar, x, y + 24); lv_obj_set_width(m->bar, w);
 }
-static void setlimit(meter_t *m, const char *what, int pct, const char *reset, uint32_t c) {
+static void setlimit(meter_t *m, const char *what, int pct, const char *reset, int prediction, uint32_t c) {
     char b[48];
+    bool risk = pct > 0 && pct < 100 && prediction < 0 && prediction >= -10080;
+    tint(m->label, risk ? C_WAIT : C_DIM);
     if (pct < 0) {
         lv_obj_set_width(m->label, m->w);
         snprintf(b, sizeof b, pct == -1 ? "%s limit: none" : "%s: not known yet", what);
         set(m->label, b); set(m->value, "");
     } else {
         lv_obj_set_width(m->label, m->w - 58);
-        if (reset[0]) snprintf(b, sizeof b, "%s, resets in %s", what, reset); else snprintf(b, sizeof b, "%s", what);
+        if (risk) {
+            char t[16];
+            forecast_time(t, sizeof t, prediction);
+            snprintf(b, sizeof b, "%s full in %s", what, t);
+        } else if (reset[0]) snprintf(b, sizeof b, "%s, resets in %s", what, reset);
+        else snprintf(b, sizeof b, "%s", what);
         set(m->label, b);
         snprintf(b, sizeof b, "%d%%", pct); set(m->value, b); tint(m->value, level(pct, C_TEXT));
     }
@@ -132,10 +108,34 @@ static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, ui
 
 // ---- actions ----
 static void send_sys(const char *a) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"sys\",\"act\":\"%s\"}", a); tx(b); }
-static void on_col(lv_event_t *e) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"app\",\"name\":\"%s\"}", APP[(intptr_t)lv_event_get_user_data(e)]); tx(b); }
+static void on_col(lv_event_t *e) {
+    int agent = (intptr_t)lv_event_get_user_data(e);
+    if (live && S.work && lv_indev_active()) {
+        lv_point_t pt;
+        lv_indev_get_point(lv_indev_active(), &pt);
+        lv_area_t meter_area;
+        lv_obj_get_coords(col[agent].h5.label, &meter_area);
+        if (pt.y >= meter_area.y1 - 9) {
+            open_report(false);
+            return;
+        }
+    }
+    char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"app\",\"name\":\"%s\"}", APP[agent]); tx(b);
+}
+static void target_command(const char *cmd, int key) {
+    if (!live || !S.work || key <= 0) return;
+    char b[64];
+    snprintf(b, sizeof b, "{\"cmd\":\"%s\",\"key\":%d}", cmd, key);
+    tx(b);
+}
+void ui_open_task(int key) { target_command("go", key); }
 static void on_row(lv_event_t *e) {
     int i = (intptr_t)lv_event_get_user_data(e);
-    if (i < S.n_ses) { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"open\",\"i\":%d}", i); tx(b); }
+    if (!live || i >= S.n_ses) return;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { pressed_key = S.ses[i].key; return; }
+    if (S.ses[i].key != pressed_key) return;
+    if (S.work) ui_open_task(pressed_key);
+    else { char b[64]; snprintf(b, sizeof b, "{\"cmd\":\"open\",\"i\":%d}", i); tx(b); }
 }
 static void on_face(lv_event_t *e) {
     int seat = (intptr_t)lv_event_get_user_data(e);
@@ -200,6 +200,24 @@ static void on_fader(lv_event_t *e) {
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) { snprintf(b, sizeof b, "{\"cmd\":\"%s\",\"val\":%d}", s == c_vol ? "vol" : "mic", v); tx(b); }
 }
 static void update_hdr(void) {
+    bool work = live && have && S.work;
+    char b[24] = "Inbox";
+    if (S.unread) snprintf(b, sizeof b, "Inbox  %d", S.unread);
+    set(lv_obj_get_child(b_inbox, 0), b);
+    tint(lv_obj_get_child(b_inbox, 0), S.unread ? C_BG : C_TEXT);
+    lv_obj_set_style_bg_color(b_inbox, H(S.unread ? C_WAIT : C_BTN), 0);
+    lv_obj_set_width(l_date, work ? 216 : 300);
+    const lv_font_t *date_font = work ? &font_16 : &font_20;
+    if (lv_obj_get_style_text_font(l_date, 0) != date_font) {
+        lv_obj_set_style_text_font(l_date, date_font, 0);
+        lv_obj_set_y(l_date, work ? 14 : 13);
+    }
+    lv_obj_set_x(b_focus_hdr, work ? 332 : 570);
+    lv_obj_set_width(b_focus_hdr, work ? 108 : 126);
+    if (work) lv_obj_remove_flag(b_inbox, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(b_inbox, LV_OBJ_FLAG_HIDDEN);
+    if (work && focus_left < 0) lv_obj_remove_flag(b_forecast, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(b_forecast, LV_OBJ_FLAG_HIDDEN);
     if (live && have && office_ready) lv_obj_remove_flag(b_office, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(b_office, LV_OBJ_FLAG_HIDDEN);
     if (live && have) lv_obj_remove_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
@@ -235,11 +253,15 @@ static void focus_tick(lv_timer_t *t) {
 }
 void ui_set_sleep_cb(void (*cb)(void)) { sleep_cb = cb; }
 void ui_show(int n) {
+    close_report(false);
     if (desk.who >= 0) close_desk(live);
+    if (n == INBOX_PAGE) { ui_inbox(); return; }
+    if (n == FORECAST_PAGE || n == AWARDS_PAGE) { open_report(n == AWARDS_PAGE); return; }
     if (n == OFFICE_PAGE) {
         if (live && have && lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) office_open(&S);
         return;
     }
+    if (n < 0 || n >= 4) return;
     office_close();
     cur_page = n;
     for (int i = 0; i < 4; i++) {
@@ -251,24 +273,15 @@ void ui_show(int n) {
 }
 static void on_tab(lv_event_t *e) { ui_show((intptr_t)lv_event_get_user_data(e)); }
 
-static lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *s, const lv_font_t *f, lv_event_cb_t cb, void *u) {
-    lv_obj_t *b = fill(p, x, y, w, h, C_BTN, 10);
-    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(b, H(0x40566C), LV_STATE_PRESSED);
-    lv_obj_t *l = lv_label_create(b);
-    lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, H(C_TEXT), 0);
-    lv_label_set_text(l, s); lv_obj_center(l);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, u);
-    return b;
-}
 static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, uint32_t c) {
     set(lv_obj_get_child(b, 0), on ? s_on : s_off);
     lv_obj_set_style_bg_color(b, H(on ? c : C_BTN), 0);
 }
 
 // ---- alert ----
-static void show(lv_obj_t *o, bool on);
 static void on_alert(lv_event_t *e) {   // tapping it opens the app, OK only closes it
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { al.pressed = al.id; return; }
+    if (!live || !al.id || al.pressed != al.id) return;
     char b[64];
     snprintf(b, sizeof b, "{\"cmd\":\"seen\",\"id\":%d,\"open\":%d}", al.id, (int)(intptr_t)lv_event_get_user_data(e)); tx(b);
     al.closed = al.id; show(al.box, false);
@@ -281,7 +294,9 @@ static void build_alert(lv_obj_t *p) {
     lv_obj_set_pos(al.av.canvas, 18, 14);
     al.what = text(al.box, 92, 10, 560, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
     al.title = text(al.box, 92, 46, 560, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
-    button(al.box, 664, 12, 100, 56, "OK", &font_20, on_alert, (void *)0);
+    lv_obj_t *ok = button(al.box, 664, 12, 100, 56, "OK", &font_20, on_alert, (void *)0);
+    lv_obj_add_event_cb(ok, on_alert, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(al.box, on_alert, LV_EVENT_PRESSED, NULL);
     show(al.box, false);
 }
 static void update_alert(const state_t *s) {
@@ -299,7 +314,6 @@ static void update_alert(const state_t *s) {
 }
 
 // ---- pages ----
-static void show(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
 static lv_obj_t *status_label(lv_obj_t *parent, int x, int y, int w) {
     lv_obj_t *label = text(parent, x, y, w, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "");
     lv_obj_set_height(label, 32);
@@ -336,16 +350,23 @@ static void request_threads(void) {
     char b[90], route[24] = "";
     desk.sent = lv_tick_get();
     if (desk.route) snprintf(route, sizeof route, ",\"r\":%d", desk.route);
-    snprintf(b, sizeof b, "{\"cmd\":\"threads\",\"a\":%d,\"tab\":%d,\"p\":%d,\"id\":%d%s}",
-             desk.who, desk.tab, desk.page, desk.token, route);
+    if (desk.who == INBOX)
+        snprintf(b, sizeof b, "{\"cmd\":\"inbox\",\"tab\":%d,\"p\":%d,\"id\":%d}", desk.tab, desk.page, desk.token);
+    else
+        snprintf(b, sizeof b, "{\"cmd\":\"threads\",\"a\":%d,\"tab\":%d,\"p\":%d,\"id\":%d%s}",
+                 desk.who, desk.tab, desk.page, desk.token, route);
     tx(b);
 }
 static void desk_footer(void) {
     bool expanded = desk.selected >= 0;
-    const char *back = expanded ? "<  Threads" : desk.origin == OFFICE_PAGE ? "<  Office" :
-                       desk.origin == 1 ? "<  Sessions" : "<  AI";
+    const char *back = expanded ? (desk.who == INBOX ? "<  Inbox" : "<  Threads") :
+                       desk.origin == OFFICE_PAGE ? "<  Office" : "<  Back";
     set(lv_obj_get_child(desk.back, 0), back);
     show(desk.focus, expanded);
+    show(desk.open, expanded && S.work && desk.expanded.key > 0);
+    show(desk.read, expanded && desk.who == INBOX && desk.expanded.unread);
+    show(desk.all_read, !expanded && desk.who == INBOX && desk.ready && S.view.recent);
+    if (expanded) set(lv_obj_get_child(desk.open, 0), desk.expanded.exact ? "Open thread" : "Open app");
     bool paging = desk.ready && !expanded && desk.pages > 1;
     show(desk.prev, paging);
     show(desk.next, paging);
@@ -369,13 +390,66 @@ static void choose_threads(int tab, int page_no) {
         tint(lv_obj_get_child(desk.tabs[i], 0), i == tab ? C_BG : C_TEXT);
     }
     for (int i = 0; i < THREAD_ROWS; i++) show(desk.rows[i].box, false);
-    set(desk.summary, "Projects and threads");
-    set(desk.empty, "Loading threads…");
+    set(desk.summary, desk.who == INBOX ? "Completed turns" : "Projects and threads");
+    set(desk.empty, desk.who == INBOX ? "Loading inbox…" : "Loading threads…");
     set(desk.hint, "");
     show(desk.empty, true);
     desk_footer();
     request_threads();
 }
+static void begin_list(bool inbox) {
+    show(desk.av.canvas, !inbox);
+    show(desk.mail, inbox);
+    set(lv_obj_get_child(desk.tabs[0], 0), inbox ? "All" : "Active");
+    set(lv_obj_get_child(desk.tabs[1], 0), inbox ? "Unread" : "Recent");
+    show(body, false);
+    show(desk.panel, true);
+    lv_display_trigger_activity(lv_display_get_default());
+    choose_threads(0, 0);
+}
+void ui_inbox(void) {
+    if (!live || !S.work || desk.who >= 0) return;
+    desk.origin = office_visible() ? OFFICE_PAGE : cur_page;
+    office_close();
+    desk.who = INBOX;
+    desk.seat = desk.route = 0;
+    desk.accent = C_WAIT;
+    set(desk.name, "Inbox");
+    tint(desk.name, desk.accent);
+    begin_list(true);
+}
+static void on_inbox(lv_event_t *e) { (void)e; ui_inbox(); }
+static void close_report(bool restore) {
+    if (!report || lv_obj_has_flag(report, LV_OBJ_FLAG_HIDDEN)) return;
+    show(report, false);
+    show(body, true);
+    lv_display_trigger_activity(lv_display_get_default());
+    if (restore && report_office && live) {
+        office_open(&S);
+        office_sync(&S, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
+    }
+}
+static void update_report(void) {
+    if (lv_obj_has_flag(report, LV_OBJ_FLAG_HIDDEN)) return;
+    if (!live || !S.work) close_report(false);
+    else report_draw(&S, report_awards, report_office);
+}
+static void open_report(bool awards) {
+    if (!live || !S.work || desk.who >= 0) return;
+    if (lv_obj_has_flag(report, LV_OBJ_FLAG_HIDDEN)) report_office = office_visible();
+    office_close();
+    show(body, false);
+    show(report, true);
+    report_awards = awards;
+    update_report();
+    lv_display_trigger_activity(lv_display_get_default());
+}
+static void on_report(lv_event_t *e) {
+    if (lv_event_get_user_data(e)) open_report(!report_awards);
+    else close_report(true);
+}
+static void on_forecast(lv_event_t *e) { (void)e; open_report(false); }
+void ui_awards(void) { open_report(true); }
 bool ui_inspect(int who) {
     if (who == -1) {
         if (desk.who < 0) return false;
@@ -387,6 +461,7 @@ bool ui_inspect(int who) {
         return true;
     }
     if (!live || !have || !S.browse || who < 0 || who >= AI_COUNT) return false;
+    close_report(false);
     if (desk.who < 0) desk.origin = office_visible() ? OFFICE_PAGE : cur_page;
     const office_seat_t *seat = &S.seats[who];
     bool split = desk.origin == OFFICE_PAGE && seat->route;
@@ -403,10 +478,7 @@ bool ui_inspect(int who) {
     avatar_draw(&desk.av);
     desk.accent = desk.av.role ? role_accent(desk.av.role) : ACC[provider];
     set(desk.name, desk.av.role ? seat->name : NAME[provider]); tint(desk.name, desk.accent);
-    show(body, false);
-    show(desk.panel, true);
-    lv_display_trigger_activity(lv_display_get_default());
-    choose_threads(0, 0);
+    begin_list(false);
     return true;
 }
 static void on_desk(lv_event_t *e) {
@@ -425,6 +497,8 @@ static void update_desk(void);
 static void expand_thread(lv_event_t *e) {
     int index = (intptr_t)lv_event_get_user_data(e);
     if (!desk.ready || S.view.token != desk.token || index >= S.view.count) return;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { pressed_key = S.view.rows[index].key; return; }
+    if (S.view.rows[index].key != pressed_key) return;
     desk.selected = index;
     desk.expanded = S.view.rows[index];
     set(desk.full_project, desk.expanded.project);
@@ -432,18 +506,34 @@ static void expand_thread(lv_event_t *e) {
     set(desk.full_title, desk.expanded.title);
     update_desk();
 }
+static void on_thread_action(lv_event_t *e) {
+    if (!desk.ready || S.view.token != desk.token || desk.who != S.view.agent) return;
+    bool all = lv_event_get_target(e) == desk.all_read;
+    int key = all ? S.view.through : desk.expanded.key;
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) { pressed_key = key; return; }
+    if (key != pressed_key || key <= 0) return;
+    if (all && desk.who == INBOX) {
+        char b[64];
+        snprintf(b, sizeof b, "{\"cmd\":\"read\",\"through\":%d}", key);
+        tx(b);
+    } else if (desk.selected >= 0) {
+        if (lv_event_get_target(e) == desk.open) ui_open_task(key);
+        else if (desk.who == INBOX && desk.expanded.unread) target_command("read", key);
+    }
+}
 static void thread_age(char *buf, size_t len, const thread_row_t *r) {
     if (!strcmp(r->age, "now")) snprintf(buf, len, "Just now");
     else snprintf(buf, len, "%s ago", r->age);
 }
 static void update_desk(void) {
     if (desk.who < 0) return;
+    bool inbox = desk.who == INBOX;
     const office_seat_t *seat = &S.seats[desk.seat];
     // A desk can be reclaimed even while an expanded thread is open.
-    if (!S.browse || S.ai[desk.who].off ||
-        (desk.origin == OFFICE_PAGE && desk.route != seat->route)) { ui_inspect(-1); return; }
+    if (!S.browse || (inbox ? !S.work : S.ai[desk.who].off ||
+        (desk.origin == OFFICE_PAGE && desk.route != seat->route))) { ui_inspect(-1); return; }
     const thread_page_t *v = &S.view;
-    desk.av.mood = desk.route ? seat->mood : S.ai[desk.who].mood;
+    if (!inbox) desk.av.mood = desk.route ? seat->mood : S.ai[desk.who].mood;
     if (v->agent != desk.who || v->tab != desk.tab || v->token != desk.token) return;
     desk.received = lv_tick_get();
     desk.ready = true;
@@ -451,14 +541,18 @@ static void update_desk(void) {
     desk.pages = (count + THREAD_ROWS - 1) / THREAD_ROWS;
     desk.page = v->page;
     char b[128], age[24];
-    if (count && v->projects)
+    if (inbox) snprintf(b, sizeof b, "%d unread  ·  %d total", v->recent, v->active);
+    else if (count && v->projects)
         snprintf(b, sizeof b, "%d project%s  ·  %d thread%s", v->projects, v->projects == 1 ? "" : "s",
                  count, count == 1 ? "" : "s");
     else if (count) snprintf(b, sizeof b, "%d thread%s", count, count == 1 ? "" : "s");
     else snprintf(b, sizeof b, "%s", desk.route ? seat->status : S.ai[desk.who].status);
     set(desk.summary, b);
     show(desk.empty, !count);
-    if (!count) {
+    if (!count && inbox) {
+        set(desk.empty, desk.tab ? "You're caught up" : "No finished tasks yet");
+        set(desk.hint, desk.tab ? "Tap All to revisit finished tasks." : "When a turn finishes, it stays here for up to two days.");
+    } else if (!count) {
         set(desk.empty, desk.tab ? "No recent threads" : "No active threads");
         bool limited = !desk.tab && desk.who == AI_CLAUDE && !strncmp(S.ai[0].status, "Code ", 5);
         set(desk.hint, limited ? "Claude Desktop is unavailable. Only Claude Code is visible." :
@@ -473,13 +567,15 @@ static void update_desk(void) {
         snprintf(b, sizeof b, "%s%s%s", r->project, r->source[0] ? "   ·   " : "", r->source);
         set(desk.rows[i].project, b);
         set(desk.rows[i].title, r->title);
-        set(desk.rows[i].state, thread_state(r->mood));
-        activity(desk.rows[i].state, r->mood, desk.who);
+        set(desk.rows[i].state, inbox ? (r->unread ? "Unread" : "Read") : thread_state(r->mood));
+        activity(desk.rows[i].state, inbox ? (r->unread ? MOOD_WAITING : MOOD_IDLE) : r->mood, inbox ? r->agent : desk.who);
+        tint(desk.rows[i].project, inbox ? ACC[r->agent] : C_DIM);
         thread_age(age, sizeof age, r);
         set(desk.rows[i].age, age);
         if (desk.selected >= 0 && r->key == desk.expanded.key && !strcmp(r->title, desk.expanded.title) &&
             !strcmp(r->project, desk.expanded.project) && !strcmp(r->source, desk.expanded.source)) {
             selected = i;
+            desk.expanded = *r;
             snprintf(b, sizeof b, "%s%s%s   ·   %s", r->source, r->source[0] ? "   ·   " : "", thread_state(r->mood), age);
             set(desk.full_status, b);
         }
@@ -494,6 +590,12 @@ static void build_desk(lv_obj_t *screen) {
     fill(p, 0, 0, 800, 88, C_CARD, 0);
     avatar_create(&desk.av, p, AI_CLAUDE, 3, C_CARD);
     lv_obj_set_pos(desk.av.canvas, 18, 5);
+    desk.mail = fill(p, 26, 22, 64, 44, C_WAIT, 4);
+    fill(desk.mail, 0, 4, 64, 4, 0xE2914A, 0);
+    for (int i = 0; i < 8; i++) {
+        fill(desk.mail, i * 4, 6 + i * 3, 4, 5, C_CARD, 0);
+        fill(desk.mail, 60 - i * 4, 6 + i * 3, 4, 5, C_CARD, 0);
+    }
     desk.name = text(p, 118, 10, 285, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
     desk.summary = text(p, 118, 48, 315, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
     for (int i = 0; i < 2; i++)
@@ -501,6 +603,7 @@ static void build_desk(lv_obj_t *screen) {
                               &font_20, on_desk, (void *)(intptr_t)i);
     for (int i = 0; i < THREAD_ROWS; i++) {
         lv_obj_t *r = desk.rows[i].box = box(p, 0, 90 + i * 78, 800, 78);
+        lv_obj_add_event_cb(r, expand_thread, LV_EVENT_PRESSED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(r, expand_thread, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_set_style_bg_color(r, H(C_BTN), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
@@ -531,6 +634,14 @@ static void build_desk(lv_obj_t *screen) {
     desk.prev = button(p, 382, 415, 136, 54, "Previous", &font_20, on_desk, (void *)2);
     desk.page_no = text(p, 518, 430, 130, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "");
     desk.next = button(p, 648, 415, 134, 54, "Next", &font_20, on_desk, (void *)3);
+    desk.all_read = button(p, 215, 415, 156, 54, "Mark all read", &font_20, on_thread_action, NULL);
+    desk.open = button(p, 565, 415, 217, 54, "Open thread", &font_20, on_thread_action, NULL);
+    desk.read = button(p, 369, 415, 182, 54, "Mark read", &font_20, on_thread_action, NULL);
+    lv_obj_set_style_bg_color(desk.open, H(0x1F4A3C), 0);
+    tint(lv_obj_get_child(desk.open, 0), ACC[AI_CODEX]);
+    lv_obj_add_event_cb(desk.open, on_thread_action, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(desk.read, on_thread_action, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(desk.all_read, on_thread_action, LV_EVENT_PRESSED, NULL);
     show(p, false);
 }
 
@@ -600,6 +711,7 @@ static void build_ai(lv_obj_t *p) {
 static void build_sessions(lv_obj_t *p) {
     for (int i = 0; i < MAX_SES; i++) {
         lv_obj_t *r = row[i].row = box(p, 0, i * 53, 800, 53);
+        lv_obj_add_event_cb(r, on_row, LV_EVENT_PRESSED, (void *)(intptr_t)i);
         lv_obj_set_style_bg_color(r, H(0x202E40), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
         lv_obj_add_event_cb(r, on_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         if (i) fill(r, 20, 0, 760, 1, C_LINE, 0);
@@ -676,10 +788,14 @@ static void build_controls(lv_obj_t *p) {
 static void animate(lv_timer_t *t) {
     (void)t;
     if (!lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) avatar_draw(&al.av);
+    if (!lv_obj_has_flag(report, LV_OBJ_FLAG_HIDDEN)) {
+        if (lv_display_get_inactive_time(lv_display_get_default()) >= 90000) close_report(true);
+        return;
+    }
     if (desk.who >= 0) {
         if (lv_display_get_inactive_time(lv_display_get_default()) >= 90000) ui_inspect(-1);
         else {
-            avatar_draw(&desk.av);
+            if (desk.who != INBOX) avatar_draw(&desk.av);
             bool missing = !desk.ready || lv_tick_elaps(desk.received) > 3200;
             if (lv_tick_elaps(desk.sent) > (missing ? 3200u : 6000u)) request_threads();
         }
@@ -721,7 +837,7 @@ void ui_updating(void) {
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
-    if (!on) { close_desk(false); office_close(); show(al.box, false); }
+    if (!on) { close_report(false); close_desk(false); office_close(); show(al.box, false); }
     else lv_display_trigger_activity(lv_display_get_default());
     set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
@@ -753,8 +869,8 @@ void ui_update(const state_t *s) {
         tint(col[i].ctx, pct < 0 ? C_DIM : level(pct, C_TEXT));
         show(col[i].ctxbar, pct >= 0);
         setbar(col[i].ctxbar, pct, ACC[i]);
-        setlimit(&col[i].h5, "5-hour", a->h5, a->h5r, ACC[i]);
-        setlimit(&col[i].wk, "Weekly", a->wk, a->wkr, ACC[i]);
+        setlimit(&col[i].h5, "5-hour", a->h5, a->h5r, a->h5f, ACC[i]);
+        setlimit(&col[i].wk, "Weekly", a->wk, a->wkr, a->wkf, ACC[i]);
     }
     snprintf(b, sizeof b, "%d%%", s->cpu); set(strip[0], b); set(m_cpu, b); tint(strip[0], level(s->cpu, C_TEXT));
     snprintf(b, sizeof b, "%s", s->ramtxt); set(strip[1], b); tint(strip[1], level(s->ram, C_TEXT));
@@ -813,6 +929,7 @@ void ui_update(const state_t *s) {
     }
     update_alert(s);
     update_desk();
+    update_report();
     office_sync(s, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
     set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
     update_hdr();
@@ -836,6 +953,10 @@ void ui_init(void (*send_line)(const char *)) {
     b_office = button(sc, 448, 4, 112, 38, "Office", &font_20, on_tab, (void *)(intptr_t)OFFICE_PAGE);
     tint(lv_obj_get_child(b_office, 0), 0xffce87);
     lv_obj_add_flag(b_office, LV_OBJ_FLAG_HIDDEN);
+    b_inbox = button(sc, 570, 4, 126, 38, "Inbox", &font_20, on_inbox, NULL);
+    b_forecast = button(sc, 332, 4, 108, 38, "Forecast", &font_16, on_forecast, NULL);
+    show(b_inbox, false);
+    show(b_forecast, false);
     b_sleep = button(sc, 706, 4, 74, 38, "Sleep", &font_16, on_sleep, NULL);
     lv_obj_set_style_radius(b_sleep, 8, 0);
     tint(lv_obj_get_child(b_sleep, 0), C_DIM);
@@ -847,6 +968,7 @@ void ui_init(void (*send_line)(const char *)) {
     ai_dot = fill(tabs[0], 110, 18, 12, 12, C_WAIT, 6);
     lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
     office_ready = office_init(sc, body);
+    report = report_init(sc, on_report);
     build_desk(sc);
     build_alert(sc);
     toast = fill(sc, 200, 356, 400, 52, C_TRACK, 10);

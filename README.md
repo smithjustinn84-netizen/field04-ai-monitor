@@ -129,7 +129,7 @@ Boards with firmware older than 1.2 keep three columns and say "Not installed" i
 
 The bridge counts active threads across projects before choosing the seven chats to show. Two busy threads in the same project also show **2 working**. When one finishes, the avatar keeps working until the last one stops. Each thread can still send its own completion alert.
 
-With firmware 1.10 and the updated bridge, tap a character or its nameplate in **Office** to see that agent's projects and threads. You can also tap the portrait on an AI card or in a Sessions row. The rest of the card or row still opens the app.
+With firmware 1.10 and the updated bridge, tap a character or its nameplate in **Office** to see that agent's projects and threads. You can also tap the portrait on an AI card or in a Sessions row.
 
 **Active** puts questions first, then groups work by project. **Recent** lists finished and inactive threads from the last two days. The bridge sends four entries at a time, so even a thread outside the seven main Sessions rows can appear here. Use **Previous** and **Next** to page through the list. Tap a row to read its longer title. The bottom-left button returns to the list or the page you came from. The list closes after 90 seconds without a touch.
 
@@ -138,6 +138,16 @@ With firmware 1.10 and the updated bridge, tap a character or its nameplate in *
 - **Gemini** covers Antigravity projects and `agy` CLI conversations. The bridge uses the newest update for each conversation ID across the two lists. A mirrored chat counts once. Nested tasks don't add to the count.
 
 These checks use local activity, including background projects. A remote thread needs a local activity record to appear. A tab left open by itself doesn't count as work. A short tag distinguishes unnamed threads and threads with the same title in the same project. If a workspace name is missing, the row shows the app or CLI when known.
+
+### Jump to a thread
+
+Firmware **1.15** and the matching bridge add shortcuts from Office, Sessions, alerts and the Inbox. Tap a speech bubble, the text of a Sessions row or an alert to open its conversation. From an agent's thread list, tap a row to see its title, then choose **Open thread**. Tapping the portrait still takes you to the list. The upper part of an AI card outside the portrait opens the app.
+
+- Local Codex threads use the computer's Codex link handler. On Mac the bridge tries ChatGPT and Codex.
+- On Mac, Claude Code sessions with matching Claude Desktop metadata use the desktop session link. Terminal-only sessions and the aggregate Claude Desktop activity indicator don't have that link.
+- For Antigravity and other chats without a supported link, the detail button says **Open app**. If the computer rejects a link, the bridge also tries opening the app. An app can accept a link but fail to find an archived conversation.
+
+The board only returns a temporary number for a displayed conversation. If a different task replaces it during a tap, try the new row or bubble.
 
 ### Claude desktop Chat and Projects on a Mac
 
@@ -155,6 +165,14 @@ Desktop activity appears as a single **Claude Desktop** row in Sessions. If Clau
 
 Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap the center footer to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
 
+On **1.15**, the bubble over each busy desk shows its priority project, saved task name and elapsed time. A question takes priority over running work. When several tasks are running, the bubble follows the one whose context is on the desk. The clock starts at the recorded turn start when available, otherwise when the bridge saw work begin. **Live** means there's no start time yet. **Ask** and **Done** identify waiting and just-finished turns. Bubbles get out of the way during scenes and previews.
+
+Tap **Awards** in the footer to see what each agent has earned. The first completed turn puts a sprout on the desk. Five earn a pennant, and the trophy changes from bronze at 20 to silver at 50 and gold at 100. A guest earns credit for its home agent. Borrowed desks put away the owner's decorations until the owner returns. Pranks and previews don't earn anything.
+
+| Office with a guest | Awards |
+| --- | --- |
+| ![A separate project and running time for each desk](preview/guest-work.png) | ![The crew's earned items and progress toward the next one](preview/awards.png) |
+
 Starting with firmware 1.11, Claude's mugs, Codex's batteries and Gemini's flasks fill as usage rises. **CTX** shows the context used by the priority chat at that desk. If the window size is unknown, it shows the token count when available. **5 HR** and **WEEK** show the share of each limit used. Numbers turn amber at 75% and coral at 90%. **None** means no cap and **--** means no reading. Tap any meter to open that desk's threads.
 
 **Guest desks** need firmware 1.12 and a matching bridge. When one app has multiple identified model families working or waiting for input, an extra model can borrow an empty or sleeping desk. Idle and just-finished owners keep their places. An owner returning to activity immediately gets the desk back. The guest's work stays accessible through its own app. A thread list closes if its desk changes hands.
@@ -168,6 +186,8 @@ Sonnet, Opus, Fable, Neon, Carbon, Astra and Sol have individual animations. Oth
 **Hold an avatar or its name** while a guest is seated and no scene is playing to start that character's prank. A short tap still opens threads. Sonnet draws a moustache, Neon charges up a coworker's hair and Fable's frog steals a biscuit. Opus conducts a dance, Carbon makes too much popcorn, Astra turns off gravity and Sol grows a flower that attracts a bee. The silver visitor robot copies a coworker's face. Claude can send a rocket-powered espresso, Codex builds a spring-loaded patting machine and Gemini delivers ducks by bubble.
 
 **Flying visits** start in firmware 1.14. Even with all three desks occupied, a guest can swoop in on a little named saucer, prank an awake regular and fly away. The office shuffles all eight guests and skips anyone already seated. The saucer is part of the animation. All three desks keep their real work, meters and thread links.
+
+![Carbon flies in above three occupied desks on a FIELD-04 running 1.15 with sample readings](preview/flyby.png)
 
 **Hold Prank** to invite a guest immediately. If only one regular is available and nobody else can play, tap **Visit**. Otherwise, visits share the normal 45–120 second timer with the crew's pranks. After the first visit, one to three other pranks usually land between visits. A coworker who recognizes a returning culprit can send a paper plane after them. They remember a hit across office visits until the plane connects, twelve more visiting pranks land or the board restarts.
 
@@ -189,7 +209,7 @@ The office requires board firmware 1.8 or later. Update the bridge too so finish
 
 ### Alerts
 
-A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to open the app, or tap **OK** to close it. A "Finished" banner goes away after 15 seconds. A question banner can stay for up to 30 minutes. Dismissing it keeps the question on the agent and session until answered.
+A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to [jump to the thread](#jump-to-a-thread) where supported, or tap **OK** to close it. A "Finished" banner goes away after 15 seconds. A question banner can stay for up to 30 minutes. Dismissing it keeps the question on the agent and session until answered.
 
 | | Finished | Needs your answer |
 | --- | --- | --- |
@@ -209,6 +229,14 @@ These settings go in `config.json`, and changes apply straight away:
 | `"alert_after_seconds"` | `20` | shorter tasks finish without an alert |
 
 Boards with firmware older than 1.4 show a short message at the bottom instead.
+
+### Completion inbox
+
+Tap **Inbox** on the dashboard or in Office to see the latest 64 completed turns from the past two days. The number on the button counts unread finishes. **All** includes read items. **Unread** shows what still needs review. Tap an entry for the full title and the **Open** and **Mark read** controls. **Mark all read** covers every page up to the newest finish shown when you tapped it.
+
+Opening an item from its banner or the Inbox marks it read when the computer accepts the request. **OK** on a banner only dismisses the banner. The inbox and awards count successful turns the bridge sees go from working to finished, even with alerts disabled or the display disconnected. They start with the updated bridge. Earlier history, interrupted work, failures, questions and the Claude Desktop activity flag don't count. Several turns in one chat can each earn credit.
+
+![Completion inbox with read and unread turns](preview/inbox.png)
 
 ### Night dimming
 
@@ -236,6 +264,14 @@ Context and recent chats show up by themselves. For the usage limits, the Mac ne
 | Codex | nothing extra; the numbers update when you use Codex |
 
 If you install `claude` or `agy` later, sign in and run `field04 restart` (or re-run the installer if the command lives outside `~/.local/bin`).
+
+### Usage forecast
+
+Tap **Forecast** in the top bar or either limit on an AI card. During a focus session, the timer occupies the top shortcut, so use the limits. The solid bar shows the percentage already used. The lighter extension shows projected use at reset. If you could reach the cap first, both the card and the forecast show the estimated time remaining in amber.
+
+The estimate assumes your average rate since the start of that allowance continues. It uses the reported reset time and window length, including Codex's own window lengths. A burst of use or a long break can change it. The bridge needs about ten minutes of a five-hour window or an hour of a week before estimating. Missing resets, stale readings over an hour old or an estimate whose deadline has already passed give no prediction. **No cap**, **No reading** and **No use yet** are separate states.
+
+![Five-hour and weekly projections, reset times and limits at risk](preview/forecast.png)
 
 ## Day-to-day commands (`field04`)
 
@@ -267,6 +303,8 @@ bash ~/Library/Application\ Support/FIELD-04/Uninstall\ FIELD-04.command
 ```
 
 ## Privacy
+
+The bridge keeps a private `.office.json` file beside `config.json` with lifetime counts and a bounded list of completion times, read flags, agent numbers, event numbers and hashed chat references. It looks up project names and titles in the current local records when you open the Inbox. No message text, titles, paths or raw thread IDs are saved in that file. If a chat disappears, its entry can still be marked read. Stop the bridge and delete just `.office.json` to reset the inbox and awards together.
 
 The bridge reads usage and chat titles from files that Claude Code, Codex and Antigravity keep on your Mac, and sends them only to the board, over USB or, if you turn it on, encrypted over Bluetooth. It doesn't read your login tokens. To get the limits, it runs `claude -p "/usage"` and `agy usage --json`, which use your existing sign-ins.
 

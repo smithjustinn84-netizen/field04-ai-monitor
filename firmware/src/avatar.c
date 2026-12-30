@@ -636,8 +636,11 @@ void avatar_create(avatar_t *a, lv_obj_t *parent, int who, int scale, uint32_t b
     a->mood = MOOD_ASLEEP;
     a->low = false;
     a->frame = who * 11 + 1;
-    a->buf = malloc(AV_W * AV_H * scale * scale * 2 + 64);
+    // The panel reserves a PSRAM pool for LVGL. Keep every portrait there
+    // so additional report rows don't compete with the Bluetooth task.
+    a->buf = lv_malloc(AV_W * AV_H * scale * scale * 2 + 64);
     a->canvas = lv_canvas_create(parent);
+    lv_obj_add_event_cb(a->canvas, lv_event_free_user_data_cb, LV_EVENT_DELETE, a->buf);
     lv_canvas_set_buffer(a->canvas, a->buf, AV_W * scale, AV_H * scale, LV_COLOR_FORMAT_RGB565);
     avatar_draw(a);
 }

@@ -9,11 +9,12 @@
 #define SKY_H 96
 typedef uint16_t sky_mask_t[SKY_H][ROOM_W / 16];
 void room_paint(uint16_t *pixels, int lighting, int absent, int guests, sky_mask_t *sky);
+void room_rewards(uint16_t *pixels, const int levels[AI_COUNT], sky_mask_t *sky);
 void room_meter(uint16_t *pixels, int x, int y, int who, int pct, int phase);
 void sky_draw(const sky_mask_t *sky, int light, uint32_t tick);
 
 void stage_init(lv_obj_t *canvas, uint16_t *backdrop, uint16_t *scratch, uint16_t *pixels);
-void stage_reset(int light, int off, int guests, bool dim);
+void stage_reset(int light, int off, int guests, bool dim, const int levels[AI_COUNT]);
 void stage_ambient(uint32_t tick);
 void stage_meter(int seat, int provider, int slot, int pct, int phase);
 size_t stage_bytes(void);

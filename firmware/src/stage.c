@@ -2,6 +2,7 @@
 // on the small logical grid, then expand changed pixels only. Each bit is
 // a 16-pixel span. Two masks cover both the old and new silhouettes.
 #include "sketch.h"
+#include "rewards.h"
 #include <string.h>
 
 static uint16_t *background, *scratch, *pixels;
@@ -17,6 +18,7 @@ static sky_mask_t *sky;
 static uint32_t ambient_tick;
 static int light_level;
 static bool party;
+static int rewards[AI_COUNT];
 size_t stage_bytes(void) {
     return STAGE_PIXELS * sizeof(uint16_t) + AI_COUNT * sizeof(cached_t) + sizeof(sky_mask_t);
 }
@@ -31,10 +33,12 @@ void stage_init(lv_obj_t *obj, uint16_t *base, uint16_t *work, uint16_t *out) {
     pixels = out;
     canvas = obj;
 }
-void stage_reset(int light, int off, int guests, bool dim) {
+void stage_reset(int light, int off, int guests, bool dim, const int levels[AI_COUNT]) {
     light_level = light;
     party = dim;
     room_paint(background, light, off, guests, sky);
+    room_rewards(background, levels, sky);
+    memcpy(rewards, levels, sizeof rewards);
     if (dim) {
         // Shade the view on the way into the party, never the clock, status
         // plates or touch targets. No alternating full-screen flashes.
@@ -210,6 +214,13 @@ static void stamp_actor(int i) {
         }
     }
 }
+// Keep desk objects in front of the crew's feet, behind the moving props.
+static void desk_item(int i, int k, int x, int y) {
+    for (int v = 0; v < ICON_SIZE; v++) for (int u = 0; u < ICON_SIZE; u++) {
+        unsigned color = reward_pixel(i, k, u, v);
+        if (color) paint(x + u, y + v, 1, 1, color);
+    }
+}
 void cast(void) {
     if (show.mini) {
         for (int i = 0; i < AI_COUNT; i++) {
@@ -236,6 +247,13 @@ void cast(void) {
     marks = before;
     for (int i = 0; i < AI_COUNT; i++)
         if (!(show.absent & SEAT(i))) stamp_actor(i);
+    if (!party) {
+        const int pots[] = {19, 147, 285}, cups[] = {91, 235, 352};
+        for (int i = 0; i < AI_COUNT; i++) {
+            if (rewards[i] > REWARD_PLANT) desk_item(i, REWARD_PLANT, pots[i], 148);
+            if (rewards[i] > REWARD_BRONZE) desk_item(i, rewards[i] - 1, cups[i], 149);
+        }
+    }
     marks = touched;
     if (show.gag.rider) draw_pilot();
 }

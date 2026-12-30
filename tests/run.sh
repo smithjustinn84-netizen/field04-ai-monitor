@@ -14,7 +14,7 @@ read -ra crypto <<<"${CRYPTO:-$(pkg-config --cflags --libs libcrypto)} -Itests/s
 c++ -std=c++17 -O1 -Wall -Wextra -Ifirmware/.pio/libdeps/field04/ArduinoJson/src tests/fake_radio.cpp firmware/src/wireless.cpp "${crypto[@]}" -o "$work/fake_radio"
 if [ -n "${PYTHON:-}" ]; then run=("$PYTHON"); else run=(uv run -q --with pyserial --with psutil --with pycryptodome python); fi
 export FAKE_BOARD="$work/fake_board" FAKE_RADIO="$work/fake_radio"
-pids=(); names=(alerts claude_desktop parallel_sessions guest_desks thread_view night bluetooth update)   # side by side, because each has its own files
+pids=(); names=(alerts claude_desktop parallel_sessions guest_desks thread_view work night bluetooth update)   # side by side, because each has its own files
 for t in "${names[@]}"; do "${run[@]}" -B "tests/test_$t.py" >"$work/$t.txt" 2>&1 & pids+=($!); done
 bad=0
 for i in "${!names[@]}"; do wait "${pids[$i]}" || bad=1; echo "== ${names[$i]}"; cat "$work/${names[$i]}.txt"; done

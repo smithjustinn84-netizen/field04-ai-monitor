@@ -66,6 +66,7 @@ static void motion(state_t s) {
 #include "check_guests.h"
 #include "check_duets.h"
 #include "check_flybys.h"
+#include "check_work.h"
 
 static bool has_plane(void) {
     lv_color_t blue = lv_color_hex(0x92d6ff);
@@ -171,6 +172,7 @@ static void office_demo(state_t s) {
     check_visit_interruptions();
     check_duet_controls();
     check_duet_reels();
+    check_work(s);
     check_duet_matrix();
     check_flight_reel();
     check_flight_matrix();

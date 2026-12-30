@@ -1,6 +1,7 @@
 // The office is painted once at each change of light or occupancy.
 // RGB565 scenery uses the same two-pixel grid as the plane and the props.
 #include "stage.h"
+#include "rewards.h"
 #include <string.h>
 
 static uint16_t *art;
@@ -306,6 +307,26 @@ void room_paint(uint16_t *pixels, int lighting, int absent, int guests, sky_mask
     skyline(lighting, sky);
     window();
     desk(absent, guests);
+    cutouts = NULL;
+}
+
+static void prize(int i, int k, int x, int y) {
+    for (int v = 0; v < ICON_SIZE; v++) for (int u = 0; u < ICON_SIZE; u++) {
+        unsigned c = reward_pixel(i, k, u, v);
+        if (c) dot(x + u, y + v, c);
+    }
+}
+void room_rewards(uint16_t *pixels, const int levels[AI_COUNT], sky_mask_t *sky) {
+    art = pixels;
+    cutouts = sky;
+    const int flag[] = {100, 238, 331};
+    for (int i = 0; i < AI_COUNT; i++) {
+        if (levels[i] > REWARD_PENNANT) {
+            box(flag[i] + 1, 7, 1, 11, ink);
+            box(flag[i] + 18, 7, 1, 11, ink);
+            prize(i, REWARD_PENNANT, flag[i], 18);
+        }
+    }
     cutouts = NULL;
 }
 

@@ -14,20 +14,24 @@ typedef struct {            // Limits use -1 for no cap and -2 for an unavailabl
     int mood, ctx_k, win_k, h5, wk;
     char status[28], model[24], h5r[12], wkr[12], note[40];
     int off;                // 1 = not on this Mac, so it isn't shown
+    int h5f, wkf;           // projected % at reset, negative minutes to cap, 0 if unknown
 } ai_t;
 static inline int context_percent(const ai_t *agent) {
     if (agent->ctx_k < 0 || agent->win_k <= 0) return -1;
     return (int)(((int64_t)agent->ctx_k * 100 + agent->win_k / 2) / agent->win_k);
 }
-typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; } ses_t;
+typedef struct { int ai, mood, pct, ctx_k; char title[64], sub[48], age[10]; int key; } ses_t;
+typedef struct { int key; char project[32], title[48], elapsed[10]; } task_t;
 typedef struct {
     int mood;
     char project[65], title[129], source[32], age[10];
-    int key;
+    int key, agent;
+    bool exact, unread;
 } thread_row_t;
 typedef struct {
     int agent, tab, page, token, active, recent, projects, count;
     thread_row_t rows[THREAD_ROWS];
+    int through;
 } thread_page_t;
 typedef struct { char name[28]; int cpu; } top_t;
 // A nonzero route is an Office-only partition of a provider's threads.
@@ -50,6 +54,9 @@ typedef struct {
     int al_id, al_ai, al_ask; char al_title[64];   // the alert to show; id 0 means none
     bool browse;
     thread_page_t view;
+    task_t tasks[AI_COUNT];
+    int wins[AI_COUNT], unread;
+    bool work;
 } state_t;
 void ui_init(void (*send_line)(const char *json));
 void ui_set_sleep_cb(void (*cb)(void));
@@ -58,7 +65,13 @@ void ui_link(bool live);              // false greys the data out
 void ui_toast(const char *msg, bool ok);
 void ui_show(int page);
 bool ui_inspect(int agent);           // tap on this avatar, or -1 to return
+void ui_open_task(int key);
+void ui_inbox(void);
+void ui_awards(void);
 #define OFFICE_PAGE 4
+#define INBOX_PAGE 5
+#define FORECAST_PAGE 6
+#define AWARDS_PAGE 7
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c

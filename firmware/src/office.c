@@ -1,5 +1,6 @@
 // The office lives under the real alert banner. Only the LVGL thread changes it.
 #include "sketch.h"
+#include "rewards.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,13 @@ static const char *names[] = {"Claude", "Codex", "Gemini"};
 static const unsigned accent[] = {0xffab75, 0x69f3c0, 0xc1b6ff};
 static lv_obj_t *scene, *clock_label, *status[3], *arrow[3], *toss, *play, *caption;
 static lv_obj_t *nameplate[AI_COUNT], *shared_unit[AI_COUNT], *shared_name[AI_COUNT];
+static lv_obj_t *awards, *inbox, *back;
+static int levels[AI_COUNT], pressed_task;
+static bool work;
+static struct {
+    lv_obj_t *box, *project, *title, *elapsed, *tip[3];
+    int key;
+} task[AI_COUNT];
 static int guests, provider[AI_COUNT], routes[AI_COUNT], pressed_route, regulars;
 // A long LVGL label can elide its text. Compare the unabridged wire name.
 static char model_names[AI_COUNT][sizeof(((office_seat_t *)0)->name)];
@@ -126,6 +134,11 @@ static bool ready(void) {
 static void controls(void) {
     bool caught = prank.kind == BOSS && beat >= cues[BOSS].impact;
     bool story = prank.kind >= KEYBOARD_CAT;
+    for (int i = 0; i < AI_COUNT; i++)
+        visible(task[i].box, work && task[i].key && !prank.kind && !gallery.page);
+    visible(inbox, work && !gallery.page && !prank.kind);
+    visible(awards, work && !gallery.page && !prank.kind);
+    update_label(back, work && !gallery.page && !prank.kind ? "Back" : "Tap to return");
     visible(toss, !gallery.page && ready() && !prank.kind);
     visible(play, !gallery.page && (story || ((ready() || regulars) && !caught)));
     visible(caption, prank.kind != QUIET);
@@ -149,7 +162,7 @@ static void render(void) {
     if (reset) {
         dimmed = party;
         repaint = false;
-        stage_reset(lighting, absent, guests, party);
+        stage_reset(lighting, absent, guests, party, levels);
     }
     stage_ambient(ambient);
     draw_meters(reset);
@@ -499,6 +512,11 @@ void office_sync(const state_t *s, bool alert) {
     bool changed = lv_obj_has_flag(scene, LV_OBJ_FLAG_HIDDEN);
     bool blocked = alert, handoff = false;
     update_label(clock_label, s->time);
+    work = s->work;
+    char mail[24] = "Inbox";
+    if (s->unread) snprintf(mail, sizeof mail, "Inbox  %d", s->unread);
+    update_label(lv_obj_get_child(inbox, 0), mail);
+    tint(lv_obj_get_child(inbox, 0), s->unread ? 0xffd166 : 0xfff1db);
     for (int i = 0; i < AI_COUNT; i++) {
         const office_seat_t *seat = &s->seats[i];
         int owner = seat->route ? seat->provider : i;
@@ -529,6 +547,25 @@ void office_sync(const state_t *s, bool alert) {
         a->role = seat->route ? avatar_role(seat->name) : REGULAR;
         if (a->role) models |= SEAT(i);
         unsigned ink = a->role ? role_accent(a->role) : accent[i];
+        int level = work && owner == i && !data->off ? reward_level(s->wins[i]) : 0;
+        if (level != levels[i]) {
+            levels[i] = level;
+            repaint = changed = true;
+        }
+        const task_t *t = &s->tasks[i];
+        task[i].key = !data->off && t->key > 0 && data->mood >= MOOD_WAITING ? t->key : 0;
+        if (task[i].key) {
+            unsigned accent_color = data->mood == MOOD_WAITING ? 0xffd166 : ink;
+            update_label(task[i].project, t->project);
+            update_label(task[i].title, t->title);
+            update_label(task[i].elapsed, t->elapsed);
+            tint(task[i].project, accent_color);
+            if (!lv_color_eq(lv_obj_get_style_border_color(task[i].box, 0), lv_color_hex(accent_color))) {
+                lv_obj_set_style_border_color(task[i].box, lv_color_hex(accent_color), 0);
+                for (int j = 0; j < 3; j++)
+                    lv_obj_set_style_bg_color(task[i].tip[j], lv_color_hex(accent_color), 0);
+            }
+        }
         update_label(nameplate[i], name);
         tint(nameplate[i], ink);
         tint(arrow[i], ink);
@@ -614,6 +651,48 @@ static lv_obj_t *action(int x, const char *name, unsigned color, lv_event_cb_t t
     label(obj, 80, 8, 154, &font_20, color, name);
     return obj;
 }
+static void tap_awards(lv_event_t *e) { (void)e; ui_awards(); }
+static void tap_inbox(lv_event_t *e) { (void)e; ui_inbox(); }
+static void tap_task(lv_event_t *e) {
+    int i = (intptr_t)lv_event_get_user_data(e);
+    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
+        pressed_task = task[i].key;
+        pressed_route = routes[i];
+    } else if (active && !prank.kind && !gallery.page && pressed_task == task[i].key && pressed_route == routes[i])
+        ui_open_task(pressed_task);
+}
+static void build_task(int i, int cx) {
+    lv_obj_t *b = task[i].box = lv_obj_create(scene);
+    lv_obj_remove_style_all(b);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+    lv_obj_set_ext_draw_size(b, 14);
+    lv_obj_set_pos(b, cx - 118, 96);
+    lv_obj_set_size(b, 236, 62);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x211a34), 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x493c59), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, 255, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_radius(b, 6, 0);
+    lv_obj_add_event_cb(b, tap_task, LV_EVENT_PRESSED, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(b, tap_task, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    task[i].project = label(b, 88, 3, 156, &font_20, accent[i], "");
+    task[i].title = label(b, 107, 31, 194, &font_16, 0xfff1db, "");
+    task[i].elapsed = label(b, 195, 5, 54, &font_16, 0xfff1db, "");
+    lv_obj_set_style_text_align(task[i].project, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_align(task[i].title, LV_TEXT_ALIGN_LEFT, 0);
+    lv_obj_set_style_text_align(task[i].elapsed, LV_TEXT_ALIGN_RIGHT, 0);
+    label(b, 216, 28, 16, &font_20, 0xfff1db, ">");
+    for (int j = 0; j < 3; j++) {
+        lv_obj_t *line = task[i].tip[j] = lv_obj_create(b);
+        lv_obj_remove_style_all(line);
+        lv_obj_remove_flag(line, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(line, 105 + j * 4, 60 + j * 4);
+        lv_obj_set_size(line, 22 - j * 8, 4);
+        lv_obj_set_style_bg_opa(line, 255, 0);
+    }
+    visible(b, false);
+}
 bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     size_t size = ROOM_W * ROOM_H * 5 * sizeof(uint16_t) + stage_bytes();
 #ifdef ESP_PLATFORM
@@ -657,6 +736,7 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
     for (int i = 0; i < AI_COUNT; i++) {
         actors[i] = (avatar_t){.who = i, .scale = 6, .bg = UINT32_MAX};
         int cx = DESK_X(i) * 2;
+        build_task(i, cx);
         nameplate[i] = label(scene, cx - 54, 363, 94, &font_20, accent[i], names[i]);
         lv_obj_set_style_text_align(nameplate[i], LV_TEXT_ALIGN_LEFT, 0);
         status[i] = label(scene, cx + 42, 363, 112, &font_20, 0xfff1db, "");
@@ -670,7 +750,9 @@ bool office_init(lv_obj_t *screen, lv_obj_t *dashboard) {
             gauges[i][k].value = label(scene, x, 408, 48, &font_20, 0xfff1dd, "");
         }
     }
-    label(scene, 400, 449, 300, &font_20, 0xc6bad6, "Tap to return");
+    back = label(scene, 400, 449, 300, &font_20, 0xc6bad6, "Tap to return");
+    awards = action(180, "Awards", 0xfff1db, tap_awards);
+    inbox = action(460, "Inbox", 0xfff1db, tap_inbox);
     play = action(12, "Prank", 0xffcc81, tap_play);
     toss = action(628, "Toss plane", 0xffcc81, tap_plane);
     caption = label(scene, 708, 449, 180, &font_20, 0xffcc81, "");

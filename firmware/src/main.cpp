@@ -12,7 +12,7 @@
 #include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.14"
+#define FW "field04-ai 1.15"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -133,12 +133,14 @@ static void apply(JsonDocument &j) {
     for (int i = 0; i < AI_COUNT; i++) {
         JsonVariantConst a = j["ai"][i]; ai_t &o = s.ai[i];
         o.mood = a["m"] | 0; o.ctx_k = a["c"] | -1; o.win_k = a["w"] | -1; o.h5 = a["h5"] | -1; o.wk = a["wk"] | -1;
+        o.h5f = a["h5f"] | 0; o.wkf = a["wkf"] | 0;
         str(o.status, a["s"]); str(o.model, a["md"]); str(o.h5r, a["h5r"]); str(o.wkr, a["wkr"]); str(o.note, a["n"]); o.off = a["off"] | 0;
     }
     s.n_ses = 0;
     for (JsonVariantConst r : j["ses"].as<JsonArrayConst>()) {
         if (s.n_ses >= MAX_SES) break;
         ses_t &o = s.ses[s.n_ses++];
+        o.key = r["key"] | 0;
         o.ai = constrain((int)(r["a"] | 0), 0, AI_COUNT - 1); o.mood = r["m"] | 0; o.pct = r["p"] | -1; o.ctx_k = r["c"] | -1;
         str(o.title, r["t"]); str(o.sub, r["u"]); str(o.age, r["g"]);
     }
@@ -158,6 +160,19 @@ static void apply(JsonDocument &j) {
     memset(s.seats, 0, sizeof s.seats);
     if (j["seats"].is<JsonArray>() && !seating(s, j["seats"].as<JsonArrayConst>()))
         memset(s.seats, 0, sizeof s.seats);  // Ignore an incomplete or stale split as a unit.
+    s.work = s.browse && j["wins"].as<JsonArrayConst>().size() == AI_COUNT;
+    s.unread = constrain((int)(j["unread"] | 0), 0, 64);
+    for (int i = 0; i < AI_COUNT; i++) s.wins[i] = j["wins"][i] | 0;
+    memset(s.tasks, 0, sizeof s.tasks);
+    if (s.work) for (JsonVariantConst item : j["tasks"].as<JsonArrayConst>()) {
+        int i = item["i"] | -1;
+        if (i < 0 || i >= AI_COUNT) continue;
+        int provider = s.seats[i].route ? s.seats[i].provider : i;
+        if (provider != (item["a"] | -1) || s.ai[provider].off) continue;
+        task_t &task = s.tasks[i];
+        task.key = item["key"] | 0;
+        str(task.project, item["p"]); str(task.title, item["t"]); str(task.elapsed, item["g"]);
+    }
     JsonVariantConst view = j["view"];
     thread_page_t &v = s.view;
     v.token = view["id"] | 0; v.agent = view["a"] | -1; v.tab = view["tab"] | -1;
@@ -165,11 +180,15 @@ static void apply(JsonDocument &j) {
     v.active = constrain((int)(view["active"] | 0), 0, 262144);
     v.recent = constrain((int)(view["recent"] | 0), 0, 262144);
     v.projects = constrain((int)(view["projects"] | 0), 0, 262144);
+    v.through = view["through"] | 0;
     v.count = 0;
     for (JsonVariantConst r : view["rows"].as<JsonArrayConst>()) {
         if (v.count >= THREAD_ROWS) break;
         thread_row_t &row = v.rows[v.count++];
         row.key = r["key"] | 0;
+        row.agent = constrain((int)(r["a"] | 0), 0, AI_COUNT - 1);
+        row.unread = (r["new"] | 0) == 1;
+        row.exact = (r["exact"] | 0) == 1;
         row.mood = constrain((int)(r["m"] | 0), 0, (int)MOOD_FINISHED);
         str(row.project, r["p"]); str(row.title, r["t"]); str(row.source, r["src"]); str(row.age, r["g"]);
     }
@@ -199,7 +218,7 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         return;
     }
     if (j["shot"] | false) wantShot = true;
-    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, OFFICE_PAGE);
+    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, radio ? OFFICE_PAGE : AWARDS_PAGE);
     // USB screen checks use the same handler as a tap. -1 returns to the source page.
     if (!radio && j["officeDesk"].is<int>()) {
         int who = j["officeDesk"];

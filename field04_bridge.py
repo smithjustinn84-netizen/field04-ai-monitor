@@ -28,7 +28,8 @@ An agent that isn't on this Mac is left off the screen, and appears by itself on
 import asyncio, base64, ctypes, glob, hashlib, hmac, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback, uuid, zlib
 from collections import Counter
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from math import ceil
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -123,9 +124,32 @@ def ago(sec):
     return "now" if sec < 60 else f"{sec // 60:.0f}m" if sec < 3600 else f"{sec // 3600:.0f}h" if sec < 86400 else f"{sec // 86400:.0f}d"
 
 
-def until(ts):
-    m = max(0, int((ts - time.time()) / 60))
+def duration(seconds):
+    m = max(0, int(seconds / 60))
     return f"{m // 1440}d {m // 60 % 24}h" if m >= 1440 else f"{m // 60}h {m % 60}m" if m >= 60 else f"{m}m"
+
+
+def until(ts):
+    return duration(ts - time.time())
+
+
+def forecast(pct, reset, span, read_at, now):
+    """Extrapolate average use since the window opened, never the age of the current chat.
+    Positive values are the projected percentage at reset. Negative values are minutes
+    until the cap, rounded up. Zero means the sample is insufficient.
+    """
+    if (pct <= 0 or pct >= 100 or not isinstance(reset, (int, float)) or
+            not 0 <= now - read_at <= 3600 or not now < reset <= read_at + span):
+        return 0
+    elapsed = span - (reset - read_at)
+    if elapsed < min(600 if span <= 86400 else 3600, span / 4):
+        return 0
+    projected = pct * span / elapsed
+    if projected <= 100:
+        return round(projected)
+    eta = read_at + (100 - pct) * elapsed / pct - now
+    # An old reading can't tell us whether a predicted cap was actually reached.
+    return -ceil(eta / 60) if eta > 0 else 0
 
 
 NIGHT = {"from": "22:00", "to": "07:00", "brightness": 40}  # config.json can change any of these, or turn it off with false
@@ -394,7 +418,7 @@ class OfficeSeats:
         self.primary, self.previous = {}, {}
         self.serial = uuid.uuid4().int & 0x7fffffff
 
-    def arrange(self, columns, sessions):
+    def arrange(self, columns, sessions, tasks=None):
         free = [i for i, col in enumerate(columns) if col.get("off") or col["m"] == ASLEEP]
         free.sort(key=lambda i: not columns[i].get("off"))
         candidates, labels = [], {}
@@ -450,6 +474,8 @@ class OfficeSeats:
                 route = self.serial
             routes[i] = owner, identity, route
             seats.append({"i": i, "a": owner, "r": route, "n": clean(name, 23), **activity(chats)})
+            if tasks is not None:
+                tasks[i] = min(chats, key=session_order)
         self.previous = routes
         return seats, guests
 
@@ -480,7 +506,7 @@ def workspace_name(uris):
     return ""
 
 
-def thread_page(chats, request, now):
+def thread_page(chats, request, now, target):
     """Only send the selected agent and page. No paths, raw IDs or message previews."""
     who, tab, page, token = request
     active, recent = [], []
@@ -508,9 +534,7 @@ def thread_page(chats, request, now):
             tag = hashlib.sha256(str(s["id"]).encode()).hexdigest()[:5].upper()
             title = clean(f"{tag} · {title}", 128) if title else f"Untitled thread · {tag}"
         source = clean(s.get("source"), 31)
-        # A process-local tag keeps an expanded row attached to its thread when
-        # two titles match. It cannot be used for navigation or host commands.
-        rows.append({"key": hash(s["id"]) & 0x7fffffff,
+        rows.append({**target(who, s),
                      "m": s["m"], "t": title, "p": project or source or "No project listed",
                      "src": source if project else "", "g": ago(max(0, now - s["at"]))})
     return {"a": who, "tab": tab, "p": page, "id": token, "active": len(active), "recent": len(recent),
@@ -526,6 +550,7 @@ class ClaudeDesktop:
 
     def __init__(self):
         self.sample = (None, 0, 0)  # observation, received at, last observed work
+        self.started_at = None
         self.denied = None
         self.channel, self.requested, self.names = None, False, ()
 
@@ -538,6 +563,8 @@ class ClaudeDesktop:
             state = b"?"
         if state == b"W":
             active = now
+            if previous != b"W" or now - seen >= 6:
+                self.started_at = now
         elif state in (b"C", b"D"):
             active = 0
         if state != b"W":
@@ -600,7 +627,7 @@ class ClaudeDesktop:
         chats.append({"a": 0, "id": "claude-desktop", "busy": busy, "end": None, "at": active,
                       "m": WORKING if busy else IDLE, "ctx": -1, "win": 0, "model": "Claude Desktop",
                       "t": "Claude Desktop", "u": "Chat / Projects",
-                      "thread": "Chat name unavailable", "source": "Claude Desktop"})
+                      "thread": "Chat name unavailable", "source": "Claude Desktop", "start": self.started_at})
         return False
 
     def read(self, once=False):
@@ -710,10 +737,14 @@ class Claude:
                         break
                     data = data[1:].lstrip()
                     value, end = decoder.raw_decode(data)
-                    if key in ("cliSessionId", "title", "titleSource", "originCwd"):
+                    if key in ("sessionId", "cliSessionId", "title", "titleSource", "originCwd"):
                         meta[key] = value
                     if "cliSessionId" in meta and meta["cliSessionId"] not in chats:
                         break
+                    if "cliSessionId" in meta and meta.get("sessionId") == Path(path).stem:
+                        # Desktop has a separate local_ ID. A transcript's UUID alone
+                        # cannot identify a Desktop window.
+                        chats[meta["cliSessionId"]]["desktop_id"] = meta["sessionId"]
                     if "titleSource" in meta and "title" in meta and "cliSessionId" in meta:
                         chat = chats[meta["cliSessionId"]]
                         if meta["titleSource"] in ("auto", "manual", "user") and isinstance(meta["title"], str):
@@ -739,6 +770,10 @@ class Claude:
                 r["at"] = stamp(d)
             if not r.get("cwd") and d.get("cwd"):
                 r["cwd"] = d["cwd"]
+            if t == "user" and "start" not in r:
+                body = (d.get("message") or {}).get("content")
+                if not (isinstance(body, list) and any(isinstance(x, dict) and x.get("type") == "tool_result" for x in body)):
+                    r["start"] = stamp(d)
             if t == "custom-title" and "title" not in r:
                 r["title"] = d.get("customTitle")
             elif t == "ai-title" and not r.get("title"):
@@ -772,7 +807,7 @@ class Claude:
                     u = next((i for i in reversed(u.get("iterations") or []) if i.get("type") == "message"), u)
                     r["ctx"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
                     r["model"], r["app"] = m.get("model"), d.get("entrypoint") == "claude-desktop"
-            if "ctx" in r and "title" in r and working is not None:
+            if "ctx" in r and "title" in r and working is not None and "start" in r:
                 break
         if "at" not in r or working is None:
             return None
@@ -798,7 +833,7 @@ class Claude:
                 win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
                 name = self.model(s["model"])
                 out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age, s.get("end")), "ctx": s["ctx"], "win": win, "model": name,
-                            "project": folder(s["cwd"]), "thread": s.get("title"), "source": "Claude Code",
+                            "project": folder(s["cwd"]), "thread": s.get("title"), "source": "Claude Code", "start": s.get("start"),
                             "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
                             "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
                 if s["app"]:
@@ -838,7 +873,9 @@ class Claude:
         h = int(m[4]) % 12 + (12 if m[6] == "pm" else 0)
         mon = datetime.strptime(m[1], "%b").month if m[1] else now.month
         t = datetime(int(m[3] or now.year), mon, int(m[2] or now.day), h, int(m[5] or 0), tzinfo=tz)
-        if t.timestamp() < now.timestamp() - 86400 and not m[3]:
+        if not m[1] and t < now:
+            t += timedelta(days=1)  # A five-hour window can end just after midnight.
+        elif t.timestamp() < now.timestamp() - 86400 and not m[3]:
             t = t.replace(year=now.year + 1)
         return t.timestamp()
 
@@ -899,6 +936,8 @@ class Codex:
             if t in self.MARKERS and r["working"] is None and self.marker_time(d):
                 r["working"], r["end"] = t == "task_started", "done" if t == "task_complete" else None
                 r["turn"] = p.get("turn_id")
+                if r["working"]:
+                    r["start"] = self.marker_time(d)
                 # Settings edits and token refreshes must not replay a completion.
                 if not r["working"] or "at" not in r:
                     r["at"] = self.marker_time(d)
@@ -1080,6 +1119,7 @@ class Codex:
                         continue
                     out[cid] = {"a": 1, "id": f"codex:{cid}", "busy": mood == WORKING, "end": end, "at": at, "m": mood,
                                 "project": folder(s["cwd"]), "thread": names.get(cid), "source": s["source"],
+                                "start": turn[2] if turn else s.get("start") or s.get("older", (None, 0))[1],
                                 "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
                                 "t": names.get(cid) or os.path.basename(s["cwd"]) or "Codex chat",
                                 "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"}
@@ -1090,10 +1130,13 @@ class Codex:
                 db.close()
         self.cache = seen
         if best[1]:
-            self.read_at, self.limits = best[0], {"h5": (NONE, None), "wk": (NONE, None)}
+            limits, spans = {"h5": (NONE, None), "wk": (NONE, None)}, {}
             for w in (best[1].get("primary"), best[1].get("secondary")):
                 if isinstance(w, dict) and isinstance(w.get("window_minutes"), (int, float)) and isinstance(w.get("used_percent"), (int, float)):
-                    self.limits["h5" if w["window_minutes"] <= 1440 else "wk"] = (round(w["used_percent"]), w.get("resets_at"))
+                    key = "h5" if w["window_minutes"] <= 1440 else "wk"
+                    limits[key] = (round(w["used_percent"]), w.get("resets_at"))
+                    spans[key] = w["window_minutes"] * 60
+            self.read_at, self.limits, self.spans = best[0], limits, spans
         self.project_names(out)
         return sorted(out.values(), key=lambda s: -s["at"])
 
@@ -1331,24 +1374,182 @@ class Gemini:
             log("could not read Gemini's usage; keeping the last figures")
 
 
+INBOX = len(NAMES)  # a separate view, never an agent index
+MAX_FINISHES = 64
+
+
+def fingerprint(agent, chat_id):
+    """Rejoin a finish with a recent chat without storing its path, ID, project or title."""
+    return hashlib.sha256(f"{agent}:{chat_id}".encode()).hexdigest()[:32]
+
+
+class WorkHistory:
+    """Access under Alerts.lock. Read receipts expire with the inbox, totals don't."""
+    def __init__(self, path=None):
+        self.path, self.totals, self.entries = path, [0] * len(NAMES), []
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            totals, entries = data["totals"], data["entries"]
+            if (not isinstance(totals, list) or len(totals) != len(NAMES) or
+                    any(type(n) is not int or n < 0 for n in totals) or not isinstance(entries, list)):
+                raise ValueError
+            last = sum(totals) + 1
+            for e in entries:
+                if (type(e["a"]) is not int or not 0 <= e["a"] < len(NAMES) or
+                        type(e["id"]) is not int or not 0 < e["id"] < last or
+                        not re.fullmatch("[0-9a-f]{32}", e["chat"]) or type(e["at"]) is not int or
+                        type(e["new"]) is not bool):
+                    raise ValueError
+                last = e["id"]
+            self.totals, self.entries = totals, entries[:MAX_FINISHES]
+            self.entries = [e for e in self.entries if time.time() - e["at"] < RECENT]
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError):
+            log("Cannot read office history. Leaving it intact and keeping this run in memory.")
+            self.path = None
+
+    def save(self):
+        if not self.path:
+            return
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(self.path),
+                                             prefix=".office-", delete=False) as f:
+                tmp = f.name
+                json.dump({"totals": self.totals, "entries": self.entries}, f)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log("Cannot save office history:", type(e).__name__)
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    def trim(self, now):
+        remaining = [e for e in self.entries if now - e["at"] < RECENT]
+        if len(remaining) != len(self.entries):
+            self.entries = remaining
+            self.save()
+
+    def finish(self, s, now):
+        a = s["a"]
+        self.totals[a] += 1
+        event = sum(self.totals)
+        self.entries.insert(0, {"a": a, "id": event, "chat": fingerprint(a, s["id"]), "at": int(now), "new": True})
+        del self.entries[MAX_FINISHES:]
+        self.save()
+        return event
+
+    def read(self, event, through=False):
+        changed = False
+        for e in self.entries:
+            if e["new"] and (e["id"] == event or (through and e["id"] < event)):
+                e["new"], changed = False, True
+        if changed:
+            self.save()
+
+
+def inbox_page(entries, sessions, request, now, target):
+    _, tab, page, token = request
+    unread = [e for e in entries if e["new"]]
+    selected = unread if tab else entries
+    page = min(page, max(0, (len(selected) - 1) // THREAD_ROWS))
+    by_chat = {fingerprint(a, s["id"]): s for a, chats in enumerate(sessions) for s in chats if "id" in s}
+    rows = []
+    for e in selected[page * THREAD_ROWS:(page + 1) * THREAD_ROWS]:
+        a = e["a"]
+        s = by_chat.get(e["chat"], {})
+        title = clean(s.get("thread"), 128) or (f"Untitled thread · {e['chat'][:5].upper()}" if s else "Thread no longer available")
+        rows.append({**target(a, s, e["id"]), "a": a, "new": int(e["new"]), "m": FINISHED,
+                     "p": clean(s.get("project"), 64) or NAMES[a], "t": title,
+                     "src": NAMES[a] if s.get("project") else "", "g": ago(max(0, now - e["at"]))})
+    return {"a": INBOX, "tab": tab, "p": page, "id": token, "active": len(entries), "recent": len(unread),
+            "through": entries[0]["id"] if entries else 0, "rows": rows}
+
+
+UUID_TEXT = r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}"
+
+
+def thread_url(agent, chat):
+    """Only the bridge can construct a URL, exclusively from local records."""
+    if agent == 1:
+        cid = str(chat.get("id", ""))
+        if re.fullmatch("codex:" + UUID_TEXT, cid):
+            return "codex://threads/" + cid[6:]
+    if agent == 0 and MAC:
+        cid = chat.get("desktop_id")
+        if isinstance(cid, str) and re.fullmatch("local_" + UUID_TEXT, cid):
+            return "claude://code/" + cid
+    return None
+
+
+def open_chat(computer, agent, chat):
+    url = thread_url(agent, chat)
+    if url:
+        try:
+            if MAC:
+                apps = ("ChatGPT", "Codex") if agent == 1 else ("Claude",)
+                for app in apps:
+                    if subprocess.run(["/usr/bin/open", "-a", app, url], timeout=3, capture_output=True).returncode == 0:
+                        return f"Opening {NAMES[agent]} thread", True
+            elif sys.platform == "win32":
+                os.startfile(url)
+                return "Opening Codex thread", True
+            elif pc.run("xdg-mime", "query", "default", "x-scheme-handler/codex") and pc.run("xdg-open", url) is not None:
+                return "Opening Codex thread", True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return computer.handle({"cmd": "app", "name": APPS[agent]})
+
+
+class TapTargets:
+    """Short, opaque handles for one display. A recycled row number is never a destination."""
+    def __init__(self):
+        self.serial, self.keys, self.visible = uuid.uuid4().int & 0x7fffffff, {}, {}
+
+    def begin(self):
+        self.visible = {}
+
+    def add(self, agent, chat, event=0):
+        # Preserve identity across pagination, without retaining sidebar names.
+        identity = fingerprint(agent, chat.get("id")), event
+        key = self.keys.pop(identity, None)
+        if not key:
+            self.serial = self.serial % 0x7fffffff + 1
+            key = self.serial
+        if len(self.keys) >= 4096:
+            del self.keys[next(iter(self.keys))]
+        self.keys[identity] = key
+        self.visible[key] = agent, chat, event
+        return {"key": key, "exact": 1} if thread_url(agent, chat) else {"key": key}
+
+
 class Alerts:
     """Notices the moment a chat finishes or asks something. What was already so when the bridge started doesn't count."""
-    def __init__(self):
+    def __init__(self, path=None):
         self.since, self.asked, self.active, self.n, self.started = {}, {}, [], 0, False
         self.lock = threading.Lock()
+        self.history = WorkHistory(path)
 
-    def add(self, s, kind, now):
+    def add(self, s, kind, now, event=0):
         self.n += 1
-        self.active.append({"id": self.n, "chat": s["id"], "a": s["a"], "k": kind, "t": s["t"], "made": now, "shown": None})
+        self.active.append({"id": self.n, "chat": (s["a"], s["id"]), "a": s["a"], "k": kind,
+                            "t": s["t"], "made": now, "shown": None, "target": s, "event": event})
 
     def scan(self, chats, now=None):
         now, cfg = now or time.time(), load_config()
         with self.lock:
-            state = {s["id"]: "busy" if s["busy"] else s["end"] for s in chats}
+            self.history.trim(now)
+            state = {(s["a"], s["id"]): "busy" if s["busy"] else s["end"] for s in chats}
             # An alert is over once its chat has moved on.
             self.active = [x for x in self.active if state.get(x["chat"]) == x["k"]]
             for s in chats:
-                i, t = s["id"], None
+                i, t = (s["a"], s["id"]), None
                 if s["busy"]:
                     self.since.setdefault(i, now)
                 else:
@@ -1357,8 +1558,10 @@ class Alerts:
                     if self.asked.get(i) != s["at"] and self.started and cfg.get("alert_needs_input", True):
                         self.add(s, "ask", now)
                     self.asked[i] = s["at"]
-                elif state[i] == "done" and t and now - t >= cfg.get("alert_after_seconds", 20) and cfg.get("alert_finished", True):
-                    self.add(s, "done", now)
+                elif state[i] == "done" and t is not None:
+                    event = self.history.finish(s, now)
+                    if now - t >= cfg.get("alert_after_seconds", 20) and cfg.get("alert_finished", True):
+                        self.add(s, "done", now, event)
             self.since = {i: t for i, t in self.since.items() if i in state}
             self.asked = {i: t for i, t in self.asked.items() if i in state}
             self.started = True
@@ -1374,17 +1577,22 @@ class Alerts:
                 x["shown"] = x["shown"] or now
             return {"id": x["id"], "a": x["a"], "k": int(x["k"] == "ask"), "t": clean(x["t"], 63)} if x else None
 
+    def take(self, n):
+        with self.lock:
+            x = next((x for x in self.active if type(n) is int and x["id"] == n), None)
+            self.active = [y for y in self.active if y is not x]
+            return x
+
     def dismiss(self, n):
         """Which agent it was about, or None if it's already gone."""
-        with self.lock:
-            x = next((x for x in self.active if x["id"] == n), None)
-            self.active = [y for y in self.active if y is not x]
-            return x and x["a"]
+        x = self.take(n)
+        return x and x["a"]
 
 
 class AI:
-    def __init__(self):
-        self.alerts = Alerts()
+    def __init__(self, history_path=None):
+        self.alerts = Alerts(history_path)
+        self.taps = TapTargets()
         self.office = OfficeSeats()
         self.desktop = ClaudeDesktop() if MAC else None
         self.src, self.all, self.shown = [Claude(), Codex(), Gemini()], [[], [], []], []
@@ -1429,10 +1637,17 @@ class AI:
             return APPS[self.shown[idx]["a"]] if 0 <= idx < len(self.shown) else None
 
     def snapshot(self, request=None):
+        now = time.time()
         with self.lock:
             all_ss = [list(ss) for ss in self.all]
-        limited = self.desktop and self.desktop.merge(all_ss[0], time.time())
+        with self.alerts.lock:
+            entries = [dict(e) for e in self.alerts.history.entries]
+            totals = self.alerts.history.totals.copy()
+            since = self.alerts.since.copy()
+        self.taps.begin()
+        limited = self.desktop and self.desktop.merge(all_ss[0], now)
         cols = []
+        tasks = {}
         for i in range(3):
             ss = all_ss[i]
             if not ss and not self.present(i):  # "off" hides it; the rest is for boards with firmware older than 1.2
@@ -1442,28 +1657,51 @@ class AI:
             d = {"m": ASLEEP, "s": "No recent chats", "md": "", "c": -1, "w": -1, "n": "context not\navailable" if ss else "no recent\nchats"}
             if ss:
                 s = min(ss, key=session_order)
+                tasks[i] = s
                 d.update(activity(ss))
                 d["md"] = clean(s["model"], 23)
             if i == 0 and limited and d["m"] in (IDLE, ASLEEP):
                 d["s"] = "Code idle " + ago(time.time() - s["at"]) if ss and d["m"] == IDLE else "Code only"
             for k in ("h5", "wk"):
                 d[k], d[k + "r"] = self.limit(i, k)
+                src = self.src[i]
+                span = getattr(src, "spans", {}).get(k, 18000 if k == "h5" else 604800)
+                pace = forecast(d[k], src.limits.get(k, (None, None))[1], span, src.read_at, now)
+                if pace:
+                    d[k + "f"] = pace
             cols.append(d)
         rows = sorted((s for ss in all_ss for s in ss), key=session_order)[:7]
         ses = [{"a": s["a"], "m": s["m"], "p": round(100 * s["ctx"] / s["win"]) if s["ctx"] >= 0 and s["win"] else -1,
                 "c": round(s["ctx"] / 1000) if s["ctx"] >= 0 else -1, "t": clean(s["t"], 63), "u": clean(s["u"], 47),
-                "g": ago(time.time() - s["at"])} for s in rows]
+                "g": ago(now - s["at"]), **self.taps.add(s["a"], s)} for s in rows]
         with self.lock:
             self.shown = rows
-            seats, guests = self.office.arrange(cols, all_ss)
+            seats, guests = self.office.arrange(cols, all_ss, tasks)
         al = self.alerts.current()
-        result = {"ai": cols, "ses": ses, "browse": 1}
+        result = {"ai": cols, "ses": ses, "browse": 1, "wins": totals, "unread": sum(e["new"] for e in entries)}
+        bubbles = []
+        for i, s in tasks.items():
+            if s["m"] not in (WORKING, WAITING, FINISHED):
+                continue
+            a = s["a"]
+            start = s.get("start") or since.get((a, s.get("id")))
+            if s["m"] == WORKING:
+                age = ago(now - start) if isinstance(start, (float, int)) and 0 < start <= now else "Live"
+            else:
+                age = "Ask" if s["m"] == WAITING else "Done"
+            bubbles.append({"i": i, "a": a, "p": clean(s.get("project") or s.get("source") or NAMES[a], 31),
+                            "t": clean(s.get("thread"), 47) or cols[a]["s"], "g": age, **self.taps.add(a, s)})
+        if bubbles:
+            result["tasks"] = bubbles
         if seats:
             result["seats"] = seats
         if al:
             result["al"] = al
         if request:
             who = request[0]
+            if who == INBOX:
+                result["view"] = inbox_page(entries, all_ss, request, now, self.taps.add)
+                return result
             chats = all_ss[who]
             seat = None
             if len(request) == 5:
@@ -1479,7 +1717,7 @@ class AI:
             if multiple:
                 chats = [dict(s, source=" · ".join(filter(None, (s.get("model"), s.get("source")))))
                          if model_name(s) else s for s in chats]
-            result["view"] = thread_page(chats, request[:4], time.time())
+            result["view"] = thread_page(chats, request[:4], now, self.taps.add)
         return result
 
 
@@ -1506,8 +1744,8 @@ def now_playing():
 
 class Readings:
     """Slow readings run in background threads so the once-a-second stream stays steady."""
-    def __init__(self, mac):
-        self.data, self.mac, self.ai, self.net = {}, mac, AI(), (time.time(), psutil.net_io_counters())
+    def __init__(self, mac, history_path=None):
+        self.data, self.mac, self.ai, self.net = {}, mac, AI(history_path), (time.time(), psutil.net_io_counters())
         self.lock = threading.Lock()
         psutil.cpu_percent()
 
@@ -1847,6 +2085,8 @@ class Link:
         self.told = 0
         self.thread_request = None
         self.thread_expiry = 0
+        self.inbox_through = 0
+        self.targets = {}
         self.radio, self.answered = getattr(port, "radio", False), 0
         self.bt, self.key_sent, self.key_ok, self.bt_told = None, 0, None, False
 
@@ -1877,6 +2117,37 @@ class Link:
         if self.last_ack and time.time() - self.last_ack > 6:
             raise Stuck
 
+    def navigate(self, command):
+        """Only a visible handle can launch a chat. No IDs, paths or URLs from the board."""
+        ai = self.r.ai
+        inbox = (self.thread_request and self.thread_request[0] == INBOX and
+                 self.thread_expiry > time.monotonic())
+        if command["cmd"] == "seen":
+            alert = ai.alerts.take(command.get("id"))
+            if not alert or command.get("open") != 1:
+                return
+            agent, chat, event = alert["a"], alert["target"], alert["event"]
+        elif command["cmd"] == "read" and "through" in command:
+            through = command["through"]
+            if inbox and type(through) is int and 0 < through <= self.inbox_through:
+                with ai.alerts.lock:
+                    ai.alerts.history.read(through, through=True)
+            return
+        else:
+            key = command.get("key")
+            if type(key) is not int or key not in self.targets:
+                return "This thread has moved", False
+            agent, chat, event = self.targets[key]
+            if event and not inbox:
+                return "Inbox has closed", False
+        result = None
+        if command["cmd"] != "read":
+            result = open_chat(self.mac, agent, chat)
+        if event and (not result or result[1]):
+            with ai.alerts.lock:
+                ai.alerts.history.read(event)
+        return result
+
     def line(self, line):
         if line.startswith(b"ESP-ROM"):
             self.quiet_until = time.time() + 2  # starting up: data sent now can jam it
@@ -1899,9 +2170,17 @@ class Link:
             self.bad += 1; self.answered = self.q; log("the board could not read a message:", m.get("why"))
         elif e == "boot":
             self.thread_request = None
+            self.targets = {}
             log("board started:", m.get("fw")); self.quiet_until = time.time() + 0.5
         elif e == "error":
             log("board error:", m.get("why"))
+        elif m.get("cmd") == "inbox":
+            tab, page, token = (m.get(key) for key in ("tab", "p", "id"))
+            if (all(type(x) is int for x in (tab, page, token)) and tab in (0, 1)
+                    and 0 <= page < MAX_FINISHES // THREAD_ROWS and 1 <= token <= 65535):
+                values = INBOX, tab, page, token
+                self.dirty |= self.thread_request != values
+                self.thread_request, self.thread_expiry = values, time.monotonic() + 12
         elif m.get("cmd") == "threads":
             # A display request must never become a host command or enter the button log.
             values = tuple(m.get(key) for key in ("a", "tab", "p", "id"))
@@ -1916,15 +2195,21 @@ class Link:
                   and 0 <= page <= 65535 and 1 <= token <= 65535):
                 self.dirty |= self.thread_request != values
                 self.thread_request, self.thread_expiry = values, time.monotonic() + 12
+        elif m.get("cmd") in ("seen", "go", "read"):
+            self.dirty = True
+            try:
+                result = self.navigate(m)
+                if result:
+                    self.toast = {"toast": clean(result[0], 60), "ok": bool(result[1])}
+            except Exception as x:
+                log("cannot open thread:", type(x).__name__)
+                self.toast = {"toast": "Could not open thread", "ok": False}
         elif "cmd" in m:
             log("button:", m)
             try:
                 if m["cmd"] == "open":
                     name = self.r.ai.shown_app(int(m.get("i", -1)))
                     m = {"cmd": "app", "name": name} if name else {}
-                elif m["cmd"] == "seen":  # an alert was closed, or tapped to open its app
-                    a = self.r.ai.alerts.dismiss(m.get("id"))
-                    m, self.dirty = {"cmd": "app", "name": APPS[a]} if a is not None and m.get("open") else None, True
                 r = self.mac.handle(m) if m is not None else None
                 m = m or {}
                 if r:
@@ -2035,6 +2320,9 @@ class Link:
         if self.thread_request and time.monotonic() >= self.thread_expiry:
             self.thread_request = None
         d = self.r.snapshot(self.thread_request) if self.thread_request else self.r.snapshot()
+        if "wins" in d:
+            self.targets = self.r.ai.taps.visible
+            self.inbox_through = d.get("view", {}).get("through", 0)
         al = d.get("al")
         if al and self.acked and (self.fw or (1, 2)) < (1, 4) and al["id"] > self.told and not self.toast:
             # Firmware before 1.4 can't draw alerts, so it gets a short message instead.
@@ -2105,7 +2393,7 @@ def main():
     if not MAC:
         pc.log = log
     mac = Mac() if MAC else pc.computer()
-    readings = Readings(mac)
+    readings = Readings(mac, os.path.join(HERE, ".office.json"))
     if "--print" in sys.argv:
         readings.ai.poll(); readings.ai.scan()
         readings.update(mac.controls() | now_playing() | top_apps())
@@ -2141,8 +2429,15 @@ def main():
                 k.step(0.2)
             k.pump(1)
             print(f"sent {k.q}, acknowledged {k.acked}, unreadable {k.bad}", flush=True)
-            for i, n in enumerate(("ai", "sessions", "mac", "controls")):
-                k.send({"page": i}); k.step(0.6); k.shot(f"{out}/{n}.png")
+            pages = ["ai", "sessions", "mac", "controls"]
+            if k.fw and k.fw >= (1, 15):
+                pages.extend(("office", "inbox", "forecast", "awards"))
+            for i, n in enumerate(pages):
+                k.send({"page": i})
+                k.step(0.6)
+                if k.dirty:  # The Inbox requests its first page after it appears.
+                    k.step(0.6)
+                k.shot(f"{out}/{n}.png")
             k.send({"page": 0}); k.pump(0.5)
         return
     denied = False

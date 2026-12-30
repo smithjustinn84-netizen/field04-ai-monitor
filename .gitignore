@@ -2,6 +2,8 @@
 backup/
 *.bin
 .board-update.json
+.office.json
+.office-*
 .bluetooth-key
 .venv/
 __pycache__/
