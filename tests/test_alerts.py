@@ -41,6 +41,68 @@ class Records(unittest.TestCase):
             s, = B.Codex().sessions(); self.assertEqual((s["busy"], s["end"]), want)
 
 
+    def test_new_claude_chat_before_context(self):
+        with open(f"{B.HOME}/.claude/projects/p/new.jsonl", "w") as f:
+            json.dump({"type": "user", "timestamp": stamp(), "message": {"content": "hi"}}, f)
+        s, = B.Claude().sessions()
+        self.assertEqual((s["m"], s["ctx"]), (B.WORKING, -1))
+
+    def test_no_question_on_refusal_or_interruption(self):
+        for reason in ("refusal", "max_tokens"):
+            self.assertEqual(self.claude(lambda a, u: a(reason)), (False, None))
+
+    def test_codex_settings_do_not_replay_done(self):
+        old = datetime.fromtimestamp(time.time() - 90, timezone.utc).isoformat()
+        rows = [{"type": "session_meta", "payload": {"id": "1", "source": "cli"}},
+                {"type": "event_msg", "timestamp": old, "payload": {"type": "task_complete"}},
+                {"type": "event_msg", "timestamp": stamp(), "payload": {"type": "thread_settings_applied"}}]
+        p = f"{B.HOME}/.codex/sessions/1/2/3/r.jsonl"
+        with open(p, "w") as f: f.write("\n".join(map(json.dumps, rows)))
+        s, = B.Codex().sessions()
+        self.assertEqual(s["m"], B.IDLE)
+        with open(p, "a") as f:
+            f.write("\n" + json.dumps({"type": "event_msg", "timestamp": stamp(), "payload": {"type": "task_started"}}))
+        s, = B.Codex().sessions()
+        self.assertEqual((s["m"], s["ctx"]), (B.WORKING, -1))
+
+    def test_gemini_requires_observed_completion(self):
+        g = B.Gemini()
+        g.key, g.context = [], lambda cid: (-1, 0, "")
+        now = stamp()
+        def state(status):
+            g.rows = [("chat", "Title", 4, now, status, 0)]
+            return g.sessions()[0]["m"]
+        self.assertEqual(state("IDLE"), B.IDLE)
+        self.assertEqual(state("RUNNING"), B.WORKING)
+        self.assertEqual(state("CANCELLED"), B.IDLE)
+        self.assertEqual(state("RUNNING"), B.WORKING)
+        self.assertEqual(state("IDLE"), B.FINISHED)
+        self.assertEqual(state("IDLE"), B.FINISHED)
+
+    def test_state_lifetimes(self):
+        self.assertEqual(B.mood_of(True, 899, None), B.WORKING)
+        self.assertEqual(B.mood_of(True, 900, None), B.IDLE)
+        self.assertEqual(B.mood_of(False, 0, None), B.IDLE)
+        self.assertEqual(B.mood_of(False, 29, "done"), B.FINISHED)
+        self.assertEqual(B.mood_of(False, 30, "done"), B.IDLE)
+        self.assertEqual(B.mood_of(False, 21600, "done"), B.ASLEEP)
+        self.assertEqual(B.mood_of(False, 21600, "ask"), B.WAITING)
+
+    def test_question_survives_busy_neighbor_and_row_limit(self):
+        ai = B.AI()
+        def chat(m, at, title):
+            return dict(m=m, at=at, a=0, t=title, u="x", ctx=-1, win=0, model="Opus")
+        ai.all[0] = [chat(B.WORKING, i, str(i)) for i in range(1, 11)] + [chat(B.WAITING, 0, "Please choose")]
+        snap = ai.snapshot()
+        self.assertEqual(snap["ai"][0]["s"], "Your turn")
+        self.assertEqual(snap["ses"][0]["t"], "Please choose")
+        self.assertEqual(len(snap["ses"]), 7)
+        ai.all[0].pop()
+        self.assertEqual(ai.snapshot()["ai"][0]["s"], "10 working")
+        ai.all[0] = [chat(B.FINISHED, time.time(), "Complete")]
+        self.assertEqual(ai.snapshot()["ai"][0]["s"], "Finished")
+
+
 class Moments(unittest.TestCase):
     def setUp(self): B.CONFIG.clear(); self.al = B.Alerts(); self.t = 1000.0
 

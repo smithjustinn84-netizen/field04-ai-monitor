@@ -125,9 +125,21 @@ An agent with chats from the last two days is shown too, wherever it's installed
 
 Boards with firmware older than 1.2 keep three columns and say "Not installed" instead. To get the new layout, [update the firmware](#1-set-up-the-board).
 
+### The office
+
+![Claude, Codex and Gemini at their desks at dusk](preview/office.png)
+
+Tap **Office** in the top bar to visit the crew. It also opens after three minutes without a touch while the board is connected and there is no active focus timer or alert. Tap anywhere outside the alerts and **Toss plane** button to return to the previous page. The skyline follows your computer's local time, with daylight from 08:00 to 17:00, twilight on either side, and night from 20:00 to 06:00.
+
+With two or more agents working or idle, tap **Toss plane** for an immediate exchange. Left alone, the first toss starts after 15 seconds and later ones happen about every 80–120 seconds. A question or alert stops the game. Sleeping agents and empty desks sit it out.
+
+The office and dashboard share the same live state. **Your turn** means a recorded question or plan approval. It takes priority over work in another chat. A completed turn gets a **Finished** animation for 30 seconds. For Gemini, the bridge infers completion from a running chat going quiet, excluding known failures and cancellations. The bridge treats a task with no recorded activity for 15 minutes as idle and puts agents to sleep after six hours of inactivity. An unresolved recorded question stays visible while the chat remains on the recent list.
+
+The office requires board firmware 1.8 or later. Update the bridge too so finished and idle chats get their correct labels.
+
 ### Alerts
 
-A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to open the app, or tap **OK** to close it. "Finished" goes away after 15 seconds. "Needs your answer" stays until you answer.
+A banner appears across the top of the screen when an agent finishes a task or needs an answer. Tap it to open the app, or tap **OK** to close it. A "Finished" banner goes away after 15 seconds. A question banner can stay for up to 30 minutes. Dismissing it keeps the question on the agent and session until answered.
 
 | | Finished | Needs your answer |
 | --- | --- | --- |
@@ -212,7 +224,7 @@ The bridge reads usage and chat titles from files that Claude Code, Codex and An
 - `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
 - `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
-- `firmware/sim/preview.sh OUT`: draws every page on the Mac, without the board. Run `pio run` in `firmware/` once first, to download LVGL.
+- `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).
 - `install.sh`: the one-line install, which downloads the latest release.

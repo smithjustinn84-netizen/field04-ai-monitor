@@ -49,7 +49,7 @@ NAMES = ["Claude", "Codex", "Gemini"]
 COMMANDS = ["claude", "codex", "agy"]
 APP_DIRS = ["/Applications", f"{HOME}/Applications"]
 APP_FILES = [["Claude.app"], ["Codex.app", "ChatGPT.app/Contents/Resources/codex", "ChatGPT.app/Contents/Resources/codex-cli"], ["Antigravity.app"]]
-ASLEEP, IDLE, WAITING, WORKING = range(4)
+ASLEEP, IDLE, WAITING, WORKING, FINISHED = range(5)
 NONE, UNKNOWN = -1, -2  # "there is no such limit" and "not known right now"
 USAGE_EVERY = 300
 RECENT = 48 * 3600
@@ -329,11 +329,23 @@ def stamp(d):
         return 0
 
 
-def mood_of(working, age, max_quiet=900):
-    """working = the last thing recorded was mid-task. A long silence means it was stopped."""
-    if working and age < max_quiet:
+def mood_of(working, age, end):
+    """Only explicit questions require intervention. Silence isn't a question."""
+    if end == "ask":
+        return WAITING
+    if working and age < 900:
         return WORKING
-    return WAITING if age < 1800 else IDLE if age < 6 * 3600 else ASLEEP
+    if end == "done" and 0 <= age < 30:
+        return FINISHED
+    return IDLE if age < 6 * 3600 else ASLEEP
+
+
+# A pending question must survive other active chats and the seven-row cutoff.
+PRIORITY = {WAITING: 0, WORKING: 1, FINISHED: 2, IDLE: 3, ASLEEP: 4}
+
+
+def session_order(chat):
+    return PRIORITY[chat["m"]], -chat["at"]
 
 
 QUESTIONS = {"AskUserQuestion", "ExitPlanMode"}  # the tools Claude uses to wait for a person
@@ -352,13 +364,13 @@ class Claude:
         r, working = {}, None
         for d in tail_json(path, 1_500_000):
             t = d.get("type")
-            if d.get("isSidechain"):
+            if d.get("isSidechain") or d.get("isMeta"):
                 continue
             if t in ("user", "assistant") and "at" not in r and stamp(d):
                 r["at"] = stamp(d)
             if t == "custom-title" and "title" not in r:
                 r["title"] = d.get("customTitle")
-            elif t == "user" and working is None and not d.get("isMeta"):
+            elif t == "user" and working is None:
                 c = (d.get("message") or {}).get("content")
                 txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c or [] if isinstance(x, dict))
                 r["end"] = None
@@ -367,8 +379,10 @@ class Claude:
                 m = d.get("message") or {}
                 if working is None:
                     asks = any(isinstance(x, dict) and x.get("type") == "tool_use" and x.get("name") in QUESTIONS for x in m.get("content") or [])
-                    working = not asks and m.get("stop_reason") not in ("end_turn", "stop_sequence", "refusal", "max_tokens")
-                    r["end"] = "ask" if asks else None if working else "done"
+                    working = not asks and not d.get("isApiErrorMessage") and m.get("stop_reason") not in (
+                        "end_turn", "stop_sequence", "refusal", "max_tokens", "model_context_window_exceeded")
+                    done = m.get("stop_reason") in ("end_turn", "stop_sequence") and not d.get("isApiErrorMessage")
+                    r["end"] = "ask" if asks else "done" if done else None
                 u = m.get("usage")
                 if u and "ctx" not in r and m.get("model") != "<synthetic>":
                     # A turn can hold several steps whose counts are added up; the last one is the real context size.
@@ -377,7 +391,12 @@ class Claude:
                     r["model"], r["cwd"], r["app"] = m.get("model"), d.get("cwd"), d.get("entrypoint") == "claude-desktop"
             if "ctx" in r and "title" in r and working is not None:
                 break
-        return r | {"working": bool(working)} if "ctx" in r and "at" in r else None
+        if "at" not in r or working is None:
+            return None
+        # A new conversation can be busy before its first usage record.
+        if "ctx" not in r and not working and r.get("end") != "ask":
+            return None
+        return {"ctx": -1, "model": "Claude", "cwd": "", "app": False, **r, "working": working}
 
     def sessions(self):
         cfg = load_config()
@@ -392,7 +411,7 @@ class Claude:
                 age = time.time() - m
                 win = (cfg.get("claude_context_windows", {}).get("app" if s["app"] else "terminal") or {}).get(s["model"], 0)
                 name = self.model(s["model"])
-                out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age), "ctx": s["ctx"], "win": win, "model": name,
+                out.append({"a": 0, "id": p, "busy": s["working"], "end": s.get("end"), "at": m, "m": mood_of(s["working"], age, s.get("end")), "ctx": s["ctx"], "win": win, "model": name,
                             "t": s.get("title") or os.path.basename(s["cwd"] or "") or "Claude session",
                             "u": f"{name} \u00b7 {os.path.basename(s['cwd'] or '')}"})
         self.cache = seen
@@ -444,11 +463,15 @@ class Codex:
         r = {"sub": not isinstance(meta.get("source"), str), "id": meta.get("id"), "cwd": meta.get("cwd") or "", "working": None}
         for d in tail_json(path, 3_000_000):
             p = d.get("payload") or {}
-            if "at" not in r and stamp(d):
-                r["at"] = stamp(d)
             t = p.get("type") if d.get("type") == "event_msg" else d.get("type")
+            # Settings edits and token refreshes must not replay a completion.
+            if "at" not in r and t in ("task_started", "task_complete", "turn_aborted", "item_completed",
+                                       "response_item", "agent_message", "agent_reasoning", "user_message") and stamp(d):
+                r["at"] = stamp(d)
             if t in ("task_started", "task_complete", "turn_aborted") and r["working"] is None:
                 r["working"], r["end"] = t == "task_started", "done" if t == "task_complete" else None
+                if not r["working"] and stamp(d):
+                    r["at"] = stamp(d)
             elif t == "turn_context" and "model" not in r:
                 r["model"] = p.get("model")
             elif t == "token_count":
@@ -459,6 +482,9 @@ class Codex:
                     r["rl"] = (stamp(d), rl)
             if {"ctx", "model", "rl"} <= r.keys() and r["working"] is not None:
                 break
+        # A long turn may push task_started out of the bounded log tail.
+        if r["working"] is None and "at" in r and os.path.getsize(path) > 3_000_000:
+            r["working"] = True
         return r
 
     def sessions(self):
@@ -476,11 +502,11 @@ class Codex:
             seen[p], s = c, c[1]
             if s.get("rl") and s["rl"][0] > best[0]:
                 best = s["rl"]
-            if s["sub"] or "ctx" not in s or time.time() - s.get("at", 0) > RECENT:
+            if s["sub"] or time.time() - s.get("at", 0) > RECENT:
                 continue
             m = s["at"]
             model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
-            out.append({"a": 1, "id": p, "busy": bool(s["working"]), "end": s.get("end"), "at": m, "m": mood_of(s["working"], time.time() - m), "ctx": s["ctx"], "win": s["win"], "model": model,
+            out.append({"a": 1, "id": p, "busy": bool(s["working"]), "end": s.get("end"), "at": m, "m": mood_of(s["working"], time.time() - m, s.get("end")), "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
                         "t": names.get(s["id"]) or os.path.basename(s["cwd"]) or "Codex chat", "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"})
         self.cache = seen
         out.sort(key=lambda s: -s["at"])
@@ -532,6 +558,7 @@ def copy_db(src, dst):
 
 class Gemini:
     def __init__(self):
+        self.running, self.finished = set(), {}
         self.rows, self.key, self.limits, self.read_at, self.cache = [], None, {}, 0, {}
 
     def context(self, cid):
@@ -578,15 +605,23 @@ class Gemini:
                     except sqlite3.Error as e:
                         log("could not read the Antigravity list:", e)
             self.rows, self.key = list(rows.values()), key
-        out = []
+        out, running, finished = [], set(), {}
         for cid, title, steps, when, status, busy in self.rows:
             t = datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", lambda m: m[1].ljust(7, "0"), str(when)).replace(" +", "+"))
             t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
             if time.time() - t < RECENT:
                 working = str(status).endswith("RUNNING") or str(busy) in ("1", "true")
+                # A summary at rest is not by itself proof of completion.
+                if working:
+                    running.add(cid)
+                elif (cid in self.running or self.finished.get(cid) == t) and not any(
+                        word in str(status).upper() for word in ("CANCEL", "ABORT", "ERROR", "FAIL", "STOP")):
+                    finished[cid] = t
+                end = "done" if cid in finished else None
                 used, win, model = self.context(cid)
-                out.append({"a": 2, "id": cid, "busy": working, "end": None if working else "done", "at": t, "m": mood_of(working, time.time() - t), "ctx": used, "win": win, "model": model,
+                out.append({"a": 2, "id": cid, "busy": working, "end": end, "at": t, "m": mood_of(working, time.time() - t, end), "ctx": used, "win": win, "model": model,
                             "t": title or "Antigravity chat", "u": f"{model} \u00b7 {steps} steps"})
+        self.running, self.finished = running, finished
         return sorted(out, key=lambda s: -s["at"])
 
     def poll(self):
@@ -711,17 +746,19 @@ class AI:
                 continue
             d = {"m": ASLEEP, "s": "No recent chats", "md": "", "c": -1, "w": -1, "n": "context not\navailable" if ss else "no recent\nchats"}
             if ss:
-                working = [s for s in ss if s["m"] == WORKING]
-                s = (working or ss)[0]
+                s = min(ss, key=session_order)
+                count = sum(chat["m"] == WORKING for chat in ss)
                 d["m"] = s["m"]
-                d["s"] = {WORKING: f"{len(working)} working" if len(working) > 1 else "Working", WAITING: "Your turn"}.get(s["m"], "Idle " + ago(time.time() - s["at"]))
+                d["s"] = {WORKING: f"{count} working" if count > 1 else "Working",
+                          WAITING: "Your turn", FINISHED: "Finished", ASLEEP: "Asleep"}.get(
+                              s["m"], "Idle " + ago(time.time() - s["at"]))
                 d["md"] = clean(s["model"], 23)
                 if s["ctx"] >= 0:
                     d["c"], d["w"] = round(s["ctx"] / 1000), round(s["win"] / 1000) or -1
             for k in ("h5", "wk"):
                 d[k], d[k + "r"] = self.limit(i, k)
             cols.append(d)
-        rows = sorted((s for ss in all_ss for s in ss), key=lambda s: (s["m"] != WORKING, -s["at"]))[:7]
+        rows = sorted((s for ss in all_ss for s in ss), key=session_order)[:7]
         ses = [{"a": s["a"], "m": s["m"], "p": round(100 * s["ctx"] / s["win"]) if s["ctx"] >= 0 and s["win"] else -1,
                 "c": round(s["ctx"] / 1000) if s["ctx"] >= 0 else -1, "t": clean(s["t"], 63), "u": clean(s["u"], 47),
                 "g": ago(time.time() - s["at"])} for s in rows]

@@ -6,7 +6,7 @@
 extern "C" {
 #endif
 enum { AI_CLAUDE, AI_CODEX, AI_GEMINI, AI_COUNT };
-enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING };
+enum { MOOD_ASLEEP, MOOD_IDLE, MOOD_WAITING, MOOD_WORKING, MOOD_FINISHED };
 #define MAX_SES 7
 #define MAX_TOP 4
 typedef struct {            // -1 means "not known" everywhere
@@ -34,14 +34,27 @@ void ui_update(const state_t *s);
 void ui_link(bool live);              // false greys the data out
 void ui_toast(const char *msg, bool ok);
 void ui_show(int page);
+#define OFFICE_PAGE 4
 void ui_dim(int brightness);           // 100 = normal; the backlight can't dim, so this darkens the picture
 void ui_updating(void);               // covers everything; only a restart takes it away
 // avatar.c
-typedef struct { lv_obj_t *canvas; uint16_t *buf; int who, mood, scale; uint32_t bg; bool low; uint32_t frame; } avatar_t;
+enum { POSE_NORMAL, POSE_THROW, POSE_TRACK, POSE_HIT, POSE_LAUGH };
+typedef struct {
+    lv_obj_t *canvas;
+    uint16_t *buf;
+    int who, mood, scale;
+    uint32_t bg;
+    bool low;
+    uint32_t frame;
+    int pose, direction, beat;
+} avatar_t;
 #define AV_W 28
 #define AV_H 26
 void avatar_create(avatar_t *a, lv_obj_t *parent, int who, int scale, uint32_t bg);
 void avatar_draw(avatar_t *a);
+typedef struct { uint32_t data[AV_H][AV_W]; } avatar_tile_t;
+// Shared scratch tile. Consume before drawing the next actor.
+const avatar_tile_t *avatar_tile(avatar_t *a);
 #ifdef __cplusplus
 }
 #endif

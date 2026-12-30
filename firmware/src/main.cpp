@@ -9,9 +9,10 @@
 #include "ota.h"
 #include "radio.h"
 #include "ui.h"
+#include "office.h"
 #include "wireless.h"
 
-#define FW "field04-ai 1.7"
+#define FW "field04-ai 1.8"
 static const int W = 800, HGT = 480;
 static esp_lcd_panel_handle_t panel;
 static uint16_t *fb[2];
@@ -157,7 +158,7 @@ static void handle(char *line, size_t n, bool over, bool radio) {   // one messa
         return;
     }
     if (j["shot"] | false) wantShot = true;
-    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, 3);
+    if (j["page"].is<int>()) wantPage = constrain(j["page"].as<int>(), 0, OFFICE_PAGE);
     if (j["ai"].is<JsonArray>()) apply(j);
     snprintf(b, sizeof b, "{\"evt\":\"ack\",\"q\":%ld,\"fw\":\"%s\",\"ota\":1,\"bt\":\"%s\",\"free\":%lu}", (long)(j["q"] | -1L), FW, radio_id(),
              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)); say(b);
@@ -193,7 +194,10 @@ static void sendShot() {   // the exact pixels on the panel, for checking from t
     p = p == (uint8_t *)fb[0] ? (uint8_t *)fb[1] : (uint8_t *)fb[0];   // the one being shown
     xSemaphoreTake(txLock, portMAX_DELAY);
     Serial.setTxTimeoutMs(1000);
-    Serial.printf("{\"evt\":\"shot\",\"bytes\":%d}\n", W * HGT * 2);
+    if (office_visible())
+        Serial.printf("{\"evt\":\"shot\",\"bytes\":%d,\"officeFrame\":%lu,\"throwStep\":%d}\n",
+                      W * HGT * 2, (unsigned long)office_frame(), office_throw_step());
+    else Serial.printf("{\"evt\":\"shot\",\"bytes\":%d}\n", W * HGT * 2);
     for (int i = 0; i < W * HGT * 2; i += 2048) Serial.write(p + i, 2048);
     Serial.println();
     Serial.setTxTimeoutMs(20);

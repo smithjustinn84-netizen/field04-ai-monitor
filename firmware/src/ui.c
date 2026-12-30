@@ -1,19 +1,22 @@
 // FIELD-04 AI center: four pages at 800x480. Shared by the board and the Mac preview.
 #include "ui.h"
+#include "office.h"
 #include <stdio.h>
 #include <string.h>
 LV_FONT_DECLARE(font_16) LV_FONT_DECLARE(font_20) LV_FONT_DECLARE(font_28) LV_FONT_DECLARE(font_44)
 
-#define C_BG 0x121417
-#define C_LINE 0x2A2F36
-#define C_TRACK 0x262B32
-#define C_BTN 0x1D2126
-#define C_TEXT 0xF1EEE8
-#define C_DIM 0x98A0AB
+#define C_BG 0x0B111C
+#define C_LINE 0x2C394C
+#define C_TRACK 0x303E51
+#define C_BTN 0x202E40
+#define C_TEXT 0xF2F6FF
+#define C_DIM 0xACBBD0
 #define C_WARN 0xF5B942
 #define C_BAD 0xF2664F
-#define C_MAC 0xB9C2CE
-static const uint32_t ACC[AI_COUNT] = {0xE08562, 0x5FE0B0, 0x8E9BFF};
+#define C_MAC 0x66CAFF
+#define C_CARD 0x162131
+#define C_WAIT 0xFFD166
+static const uint32_t ACC[AI_COUNT] = {0xFF9870, 0x5FE0B0, 0xA5ADFF};
 static const char *NAME[AI_COUNT] = {"Claude", "Codex", "Gemini"};
 static const char *APP[AI_COUNT] = {"Claude", "ChatGPT", "Antigravity"};
 static const char *TAB[4] = {"AI", "Sessions", "Mac", "Controls"};
@@ -21,15 +24,15 @@ static const char *TAB[4] = {"AI", "Sessions", "Mac", "Controls"};
 static void (*tx)(const char *);
 static void (*sleep_cb)(void);
 static state_t S;
-static bool have, live;
+static bool have, live, office_ready;
 static int cur_page;
-static lv_obj_t *b_lock;
+static lv_obj_t *b_lock, *b_office;
 static const char *host(const char *mac, const char *pc) { return S.pc ? pc : mac; }
 static lv_obj_t *page[4], *tabs[4], *ai_dot, *l_time, *l_date, *l_link, *b_sleep, *b_focus_hdr, *toast, *body;
 static lv_timer_t *toast_timer;
 
 typedef struct { lv_obj_t *label, *value, *bar; int w; } meter_t;
-static struct { avatar_t av; lv_obj_t *box, *line, *name, *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
+static struct { avatar_t av; lv_obj_t *box, *name, *status, *model, *ctx, *ctxsub, *ctxbar; meter_t h5, wk; } col[AI_COUNT];
 static struct { lv_obj_t *row, *title, *sub, *bar, *pct, *st; avatar_t av; } row[MAX_SES];
 static lv_obj_t *ses_empty, *ai_empty, *strip[5];
 static struct { lv_obj_t *box, *what, *title; avatar_t av; int id, closed; } al;
@@ -70,6 +73,7 @@ static void tint(lv_obj_t *l, uint32_t c) { lv_obj_set_style_text_color(l, H(c),
 static lv_obj_t *bar(lv_obj_t *p, int x, int y, int w, int h, uint32_t c) {
     lv_obj_t *b = lv_bar_create(p);
     lv_obj_remove_style_all(b);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);  // pass taps through to the card or session
     lv_obj_set_pos(b, x, y); lv_obj_set_size(b, w, h);
     lv_obj_set_style_bg_color(b, H(C_TRACK), 0); lv_obj_set_style_bg_opa(b, 255, 0); lv_obj_set_style_radius(b, h / 2, 0);
     lv_obj_set_style_bg_color(b, H(c), LV_PART_INDICATOR); lv_obj_set_style_bg_opa(b, 255, LV_PART_INDICATOR);
@@ -89,9 +93,11 @@ static meter_t meter(lv_obj_t *p, int x, int y, int w, uint32_t c) {
     m.bar = bar(p, x, y + 24, w, 8, c);
     return m;
 }
-static void meter_place(meter_t *m, int x, int w) {
+static void meter_place(meter_t *m, int x, int y, int w) {
     m->w = w;
-    lv_obj_set_width(m->label, w - 58); lv_obj_set_x(m->value, x + w - 56); lv_obj_set_width(m->bar, w);
+    lv_obj_set_pos(m->label, x, y); lv_obj_set_width(m->label, w - 58);
+    lv_obj_set_pos(m->value, x + w - 56, y - 3);
+    lv_obj_set_pos(m->bar, x, y + 24); lv_obj_set_width(m->bar, w);
 }
 static void setlimit(meter_t *m, const char *what, int pct, const char *reset, uint32_t c) {
     char b[48];
@@ -105,7 +111,9 @@ static void setlimit(meter_t *m, const char *what, int pct, const char *reset, u
         set(m->label, b);
         snprintf(b, sizeof b, "%d%%", pct); set(m->value, b); tint(m->value, level(pct, C_TEXT));
     }
-    setbar(m->bar, pct, c);
+    // An absent limit is different from a fresh 0% allowance.
+    if (pct < 0) lv_obj_add_flag(m->bar, LV_OBJ_FLAG_HIDDEN);
+    else { lv_obj_remove_flag(m->bar, LV_OBJ_FLAG_HIDDEN); setbar(m->bar, pct, c); }
 }
 
 static void toggle(lv_obj_t *b, bool on, const char *s_on, const char *s_off, uint32_t c);
@@ -165,6 +173,8 @@ static void on_fader(lv_event_t *e) {
     if (lv_event_get_code(e) == LV_EVENT_RELEASED) { snprintf(b, sizeof b, "{\"cmd\":\"%s\",\"val\":%d}", s == c_vol ? "vol" : "mic", v); tx(b); }
 }
 static void update_hdr(void) {
+    if (live && have && office_ready) lv_obj_remove_flag(b_office, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(b_office, LV_OBJ_FLAG_HIDDEN);
     if (live && have) lv_obj_remove_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
     if (live && have && focus_left >= 0) lv_obj_remove_flag(b_focus_hdr, LV_OBJ_FLAG_HIDDEN);
@@ -178,7 +188,7 @@ static void update_ai_dot(void) {
         else if (S.ai[i].mood == MOOD_WORKING) work = true;
     }
     if (!wait && !work) { lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN); return; }
-    lv_obj_set_style_bg_color(ai_dot, H(wait ? 0xFFD166 : 0x5FE0B0), 0);
+    lv_obj_set_style_bg_color(ai_dot, H(wait ? C_WAIT : 0x5FE0B0), 0);
     lv_obj_remove_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
 }
 static void focus_label(void) {
@@ -198,11 +208,16 @@ static void focus_tick(lv_timer_t *t) {
 }
 void ui_set_sleep_cb(void (*cb)(void)) { sleep_cb = cb; }
 void ui_show(int n) {
+    if (n == OFFICE_PAGE) {
+        if (live && have && lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) office_open(&S);
+        return;
+    }
+    office_close();
     cur_page = n;
     for (int i = 0; i < 4; i++) {
         if (i == n) lv_obj_remove_flag(page[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(page[i], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_style_bg_color(tabs[i], H(i == n ? 0x2B3139 : C_BG), 0);
-        tint(lv_obj_get_child(tabs[i], 0), i == n ? C_TEXT : C_DIM);
+        lv_obj_set_style_bg_color(tabs[i], H(i == n ? 0x193D55 : C_BG), 0);
+        tint(lv_obj_get_child(tabs[i], 0), i == n ? C_MAC : C_DIM);
     }
     update_ai_dot();
 }
@@ -211,7 +226,7 @@ static void on_tab(lv_event_t *e) { ui_show((intptr_t)lv_event_get_user_data(e))
 static lv_obj_t *button(lv_obj_t *p, int x, int y, int w, int h, const char *s, const lv_font_t *f, lv_event_cb_t cb, void *u) {
     lv_obj_t *b = fill(p, x, y, w, h, C_BTN, 10);
     lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(b, H(0x3A424C), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_color(b, H(0x40566C), LV_STATE_PRESSED);
     lv_obj_t *l = lv_label_create(b);
     lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, H(C_TEXT), 0);
     lv_label_set_text(l, s); lv_obj_center(l);
@@ -232,9 +247,9 @@ static void on_alert(lv_event_t *e) {   // tapping it opens the app, OK only clo
 }
 static void build_alert(lv_obj_t *p) {
     al.box = button(p, 10, 6, 780, 84, "", &font_16, on_alert, (void *)1);
-    lv_obj_set_style_bg_color(al.box, H(0x262B32), 0); lv_obj_set_style_radius(al.box, 12, 0);
+    lv_obj_set_style_bg_color(al.box, H(C_TRACK), 0); lv_obj_set_style_radius(al.box, 12, 0);
     lv_obj_set_style_border_width(al.box, 2, 0);
-    avatar_create(&al.av, al.box, AI_CLAUDE, 2, 0x262B32);
+    avatar_create(&al.av, al.box, AI_CLAUDE, 2, C_TRACK);
     lv_obj_set_pos(al.av.canvas, 18, 14);
     al.what = text(al.box, 92, 10, 560, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
     al.title = text(al.box, 92, 46, 560, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
@@ -245,11 +260,11 @@ static void update_alert(const state_t *s) {
     bool on = s->al_id && s->al_id != al.closed;
     if (on && s->al_id != al.id) {
         char b[48];
-        uint32_t c = s->al_ask ? 0xFFD166 : ACC[s->al_ai];
+        uint32_t c = s->al_ask ? C_WAIT : ACC[s->al_ai];
         snprintf(b, sizeof b, s->al_ask ? "%s needs your answer" : "%s finished", NAME[s->al_ai]);
         set(al.what, b); tint(al.what, c); set(al.title, s->al_title);
         lv_obj_set_style_border_color(al.box, H(c), 0);
-        al.av.who = s->al_ai; al.av.mood = s->al_ask ? MOOD_WAITING : MOOD_IDLE; al.av.frame = 7; avatar_draw(&al.av);
+        al.av.who = s->al_ai; al.av.mood = s->al_ask ? MOOD_WAITING : MOOD_FINISHED; al.av.frame = 7; avatar_draw(&al.av);
     }
     if (s->al_id) al.id = s->al_id; else al.closed = 0;   // the numbers start again when the bridge restarts
     show(al.box, on);
@@ -257,7 +272,23 @@ static void update_alert(const state_t *s) {
 
 // ---- pages ----
 static void show(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
-// Shares the page's width between the agents that are on this Mac.
+static lv_obj_t *status_label(lv_obj_t *parent, int x, int y, int w) {
+    lv_obj_t *label = text(parent, x, y, w, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "");
+    lv_obj_set_height(label, 32);
+    lv_obj_set_style_pad_top(label, 4, 0);
+    lv_obj_set_style_bg_color(label, H(C_WAIT), 0);
+    lv_obj_set_style_radius(label, 6, 0);
+    return label;
+}
+
+// Keep waiting states legible even alongside red usage warnings.
+static void activity(lv_obj_t *label, int mood, int who) {
+    bool waiting = mood == MOOD_WAITING;
+    lv_obj_set_style_bg_opa(label, waiting ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+
+    tint(label, waiting ? C_BG : mood == MOOD_FINISHED ? 0x70f5ba : mood == MOOD_WORKING ? ACC[who] : C_DIM);
+}
+
 static void layout_ai(int off) {
     int n = 0, k = 0;
     ai_off = off;
@@ -265,43 +296,54 @@ static void layout_ai(int off) {
     show(ai_empty, !n);
     for (int i = 0; i < AI_COUNT; i++) {
         bool on = !(off >> i & 1);
-        show(col[i].box, on); show(col[i].line, on && k);
+        show(col[i].box, on);
         if (!on) continue;
-        int cell = (800 + n - 1) / n, x = k * cell, w = cell - 41;
-        lv_obj_set_x(col[i].line, x);
-        lv_obj_set_x(col[i].box, x + (k ? 2 : 0)); lv_obj_set_width(col[i].box, cell - 3);
-        lv_obj_set_width(col[i].name, cell - 141); lv_obj_set_width(col[i].status, cell - 141); lv_obj_set_width(col[i].model, cell - 141);
-        lv_obj_set_x(col[i].ctxsub, w - 94); lv_obj_set_width(col[i].ctxbar, w);
-        meter_place(&col[i].h5, 20, w); meter_place(&col[i].wk, 20, w);
-        k++;
+        // Split a lone card horizontally so related readings stay together.
+        bool solo = n == 1;
+        int cell = 788 / n, width = cell - 8;
+        lv_obj_set_x(col[i].box, 10 + k++ * cell);
+        lv_obj_set_width(col[i].box, width);
+        int center = solo ? 137 : (width + 110) / 2;
+        lv_obj_set_pos(col[i].av.canvas, solo ? center - 56 : 4, solo ? 35 : 7);
+        lv_obj_t *labels[] = {col[i].name, col[i].status, col[i].model};
+        int y[] = {9, 46, 82};
+        int span = solo ? 240 : width - 124;
+        for (int j = 0; j < 3; j++) {
+            int size = j == 1 && span > 112 ? 112 : span;
+            lv_obj_set_pos(labels[j], center - size / 2, y[j] + (solo ? 137 : 0));
+            lv_obj_set_width(labels[j], size);
+        }
+        int x = solo ? 280 : 14, w = width - x - 14;
+        lv_obj_set_pos(col[i].ctx, x, solo ? 34 : 112);
+        lv_obj_set_pos(col[i].ctxsub, x + w - 118, solo ? 40 : 118);
+        lv_obj_set_pos(col[i].ctxbar, x, solo ? 94 : 166);
+        lv_obj_set_width(col[i].ctxbar, w);
+        meter_place(&col[i].h5, x, solo ? 144 : 196, w);
+        meter_place(&col[i].wk, x, solo ? 222 : 248, w);
     }
 }
 static void build_ai(lv_obj_t *p) {
     for (int i = 0; i < AI_COUNT; i++) {
-        int x = i * 267, w = 226;
-        lv_obj_t *c = col[i].box = box(p, x + (i ? 2 : 0), 0, 264, 306);
-        lv_obj_set_style_bg_color(c, H(0x1D2126), LV_STATE_PRESSED);
-        lv_obj_set_style_bg_opa(c, 255, LV_STATE_PRESSED);
-        lv_obj_set_style_radius(c, 10, 0);
+        lv_obj_t *c = col[i].box = fill(p, 0, 0, 254, 300, C_CARD, 12);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_color(c, H(C_BTN), LV_STATE_PRESSED);
         lv_obj_add_event_cb(c, on_col, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        col[i].line = fill(p, x, 10, 1, 286, C_LINE, 0);
-        avatar_create(&col[i].av, c, i, 4, C_BG);
-        lv_obj_set_pos(col[i].av.canvas, 12, 4);
-        col[i].name = text(c, 134, 12, 126, &font_28, ACC[i], LV_TEXT_ALIGN_LEFT, NAME[i]);
-        col[i].status = text(c, 134, 47, 126, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
-        col[i].model = text(c, 134, 74, 126, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
-        col[i].ctx = text(c, 20, 116, 124, &font_44, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
-        col[i].ctxsub = text(c, 132, 122, 114, &font_16, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+        avatar_create(&col[i].av, c, i, 4, C_CARD);
+        col[i].name = text(c, 0, 0, 0, &font_28, ACC[i], LV_TEXT_ALIGN_CENTER, NAME[i]);
+        col[i].status = status_label(c, 0, 0, 0);
+        col[i].model = text(c, 0, 0, 0, &font_16, C_DIM, LV_TEXT_ALIGN_CENTER, "");
+        col[i].ctx = text(c, 0, 0, 108, &font_44, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
+        col[i].ctxsub = text(c, 0, 0, 118, &font_16, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
         lv_obj_set_height(col[i].ctxsub, 42); lv_label_set_long_mode(col[i].ctxsub, LV_LABEL_LONG_MODE_WRAP);
-        col[i].ctxbar = bar(c, 20, 170, w, 14, ACC[i]);
-        col[i].h5 = meter(c, 20, 200, w, ACC[i]);
-        col[i].wk = meter(c, 20, 250, w, ACC[i]);
+        col[i].ctxbar = bar(c, 0, 0, 226, 14, ACC[i]);
+        col[i].h5 = meter(c, 0, 0, 226, ACC[i]);
+        col[i].wk = meter(c, 0, 0, 226, ACC[i]);
     }
     ai_empty = text(p, 20, 130, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "No AI agents found on this Mac\nInstall Claude, Codex or Antigravity and it appears here");
     lv_obj_set_height(ai_empty, 60);
     layout_ai(0);
     static const char *L[5] = {"CPU", "Memory", "Disk", "Battery", "Download"};
-    fill(p, 20, 308, 760, 1, C_LINE, 0);
+
     for (int i = 0; i < 5; i++) {
         static const int X[5] = {20, 130, 330, 450, 580};
         text(p, X[i], 316, 200, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, L[i]);
@@ -311,7 +353,7 @@ static void build_ai(lv_obj_t *p) {
 static void build_sessions(lv_obj_t *p) {
     for (int i = 0; i < MAX_SES; i++) {
         lv_obj_t *r = row[i].row = box(p, 0, i * 53, 800, 53);
-        lv_obj_set_style_bg_color(r, H(0x1D2126), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
+        lv_obj_set_style_bg_color(r, H(0x202E40), LV_STATE_PRESSED); lv_obj_set_style_bg_opa(r, 255, LV_STATE_PRESSED);
         lv_obj_add_event_cb(r, on_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         if (i) fill(r, 20, 0, 760, 1, C_LINE, 0);
         avatar_create(&row[i].av, r, AI_CLAUDE, 1, C_BG);
@@ -320,7 +362,7 @@ static void build_sessions(lv_obj_t *p) {
         row[i].sub = text(r, 60, 29, 372, &font_16, C_DIM, LV_TEXT_ALIGN_LEFT, "");
         row[i].bar = bar(r, 446, 22, 110, 10, C_TEXT);
         row[i].pct = text(r, 566, 15, 70, &font_20, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
-        row[i].st = text(r, 636, 15, 144, &font_20, C_DIM, LV_TEXT_ALIGN_RIGHT, "");
+        row[i].st = status_label(r, 650, 10, 130);
     }
     ses_empty = text(p, 20, 150, 760, &font_20, C_DIM, LV_TEXT_ALIGN_CENTER, "No AI sessions in the last two days");
 }
@@ -386,11 +428,16 @@ static void build_controls(lv_obj_t *p) {
 static void animate(lv_timer_t *t) {
     (void)t;
     if (!lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN)) avatar_draw(&al.av);
+    if (office_visible()) { office_tick(); return; }
+    if (office_ready && live && have && focus_left < 0 && lv_display_get_inactive_time(lv_display_get_default()) >= 180000) {
+        ui_show(OFFICE_PAGE);
+        if (office_visible()) return;
+    }
     if (!lv_obj_has_flag(page[0], LV_OBJ_FLAG_HIDDEN)) {
         for (int i = 0; i < AI_COUNT; i++) if (!(ai_off >> i & 1)) avatar_draw(&col[i].av);
     } else if (!lv_obj_has_flag(page[1], LV_OBJ_FLAG_HIDDEN)) {
         for (int i = 0; i < S.n_ses && i < MAX_SES; i++) {
-            if (row[i].av.mood == MOOD_WORKING || row[i].av.mood == MOOD_WAITING) avatar_draw(&row[i].av);
+            if (row[i].av.mood == MOOD_WORKING || row[i].av.mood == MOOD_WAITING || row[i].av.mood == MOOD_FINISHED) avatar_draw(&row[i].av);
         }
     }
 }
@@ -417,7 +464,8 @@ void ui_updating(void) {
 void ui_link(bool on) {
     if (on == live && have) return;
     live = on;
-    if (!on) show(al.box, false);
+    if (!on) { office_close(); show(al.box, false); }
+    else lv_display_trigger_activity(lv_display_get_default());
     set(l_link, on ? "" : have ? host("No data from the Mac", "No data from the PC") : "Waiting for the computer");
     lv_obj_set_style_opa(body, on ? 255 : have ? 90 : 0, 0);
     if (!on) for (int i = 0; i < AI_COUNT; i++) col[i].av.mood = MOOD_ASLEEP;
@@ -438,13 +486,15 @@ void ui_update(const state_t *s) {
     for (int i = 0; i < AI_COUNT; i++) {
         const ai_t *a = &s->ai[i];
         col[i].av.mood = a->mood; col[i].av.low = a->h5 >= 85 || a->wk >= 85;
-        set(col[i].status, a->status); set(col[i].model, a->model);
-        tint(col[i].status, a->mood == MOOD_WAITING ? 0xFFD166 : a->mood == MOOD_WORKING ? ACC[i] : C_DIM);
+        set(col[i].status, !strcmp(a->status, "No recent chats") ? "Inactive" : a->status);
+        set(col[i].model, a->model);
+        activity(col[i].status, a->mood, i);
         int pct = a->ctx_k >= 0 && a->win_k > 0 ? (a->ctx_k * 100 + a->win_k / 2) / a->win_k : -1;
         if (pct >= 0) { snprintf(b, sizeof b, "%d%%", pct); set(col[i].ctx, b); snprintf(b, sizeof b, "context\n%dk of %dk", a->ctx_k, a->win_k); set(col[i].ctxsub, b); }
         else if (a->ctx_k >= 0) { snprintf(b, sizeof b, "%dk", a->ctx_k); set(col[i].ctx, b); set(col[i].ctxsub, "context tokens,\nsize unknown"); }
         else { set(col[i].ctx, "--"); set(col[i].ctxsub, a->note); }
         tint(col[i].ctx, pct < 0 ? C_DIM : level(pct, C_TEXT));
+        show(col[i].ctxbar, pct >= 0);
         setbar(col[i].ctxbar, pct, ACC[i]);
         setlimit(&col[i].h5, "5-hour", a->h5, a->h5r, ACC[i]);
         setlimit(&col[i].wk, "Weekly", a->wk, a->wkr, ACC[i]);
@@ -466,7 +516,7 @@ void ui_update(const state_t *s) {
     snprintf(b, sizeof b, "%d%%", s->ram); set(m_mem.value, b); tint(m_mem.value, level(s->ram, C_TEXT)); setbar(m_mem.bar, s->ram, C_MAC);
     set(m_dsk.label, "Disk"); snprintf(b, sizeof b, "%d%%", s->dsk); set(m_dsk.value, b); tint(m_dsk.value, level(s->dsk, C_TEXT)); setbar(m_dsk.bar, s->dsk, C_MAC);
     set(m_bat.label, s->ac ? "Battery, plugged in" : "Battery"); snprintf(b, sizeof b, "%d%%", s->bat); set(m_bat.value, b);
-    uint32_t bat_c = !s->ac && s->bat <= 10 ? C_BAD : !s->ac && s->bat <= 25 ? C_WARN : C_MAC;
+    uint32_t bat_c = !s->ac && s->bat <= 10 ? C_BAD : !s->ac && s->bat <= 25 ? C_WARN : 0x5FE0B0;
     tint(m_bat.value, !s->ac && s->bat <= 10 ? C_BAD : !s->ac && s->bat <= 25 ? C_WARN : C_TEXT);
     lv_bar_set_value(m_bat.bar, s->bat, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(m_bat.bar, H(bat_c), LV_PART_INDICATOR);
@@ -488,8 +538,8 @@ void ui_update(const state_t *s) {
         if (r->pct >= 0) { snprintf(b, sizeof b, "%d%%", r->pct); lv_obj_remove_flag(row[i].bar, LV_OBJ_FLAG_HIDDEN); setbar(row[i].bar, r->pct, ACC[r->ai]); }
         else { lv_obj_add_flag(row[i].bar, LV_OBJ_FLAG_HIDDEN); if (r->ctx_k >= 0) snprintf(b, sizeof b, "%dk", r->ctx_k); else b[0] = 0; }
         set(row[i].pct, b); tint(row[i].pct, level(r->pct, C_TEXT));
-        set(row[i].st, r->mood == MOOD_WORKING ? "Working" : r->mood == MOOD_WAITING ? "Your turn" : r->age);
-        tint(row[i].st, r->mood == MOOD_WORKING ? ACC[r->ai] : r->mood == MOOD_WAITING ? 0xFFD166 : C_DIM);
+        set(row[i].st, r->mood == MOOD_WORKING ? "Working" : r->mood == MOOD_WAITING ? "Your turn" : r->mood == MOOD_FINISHED ? "Finished" : r->age);
+        activity(row[i].st, r->mood, r->ai);
     }
     if (s->n_ses) lv_obj_add_flag(ses_empty, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(ses_empty, LV_OBJ_FLAG_HIDDEN);
     if (!held || lv_tick_elaps(held) > 2500) {
@@ -505,6 +555,7 @@ void ui_update(const state_t *s) {
         set(lv_obj_get_child(c_play, 0), s->mp ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     }
     update_alert(s);
+    office_sync(s, !lv_obj_has_flag(al.box, LV_OBJ_FLAG_HIDDEN));
     set(c_np, s->mt[0] ? s->mt : "Nothing playing"); set(c_np2, s->ma);
     update_hdr();
     update_ai_dot();
@@ -519,12 +570,15 @@ void ui_init(void (*send_line)(const char *)) {
     l_time = text(sc, 20, 6, 100, &font_28, C_TEXT, LV_TEXT_ALIGN_LEFT, "");
     l_date = text(sc, 106, 13, 300, &font_20, C_DIM, LV_TEXT_ALIGN_LEFT, "");
     l_link = text(sc, 410, 13, 370, &font_20, C_WARN, LV_TEXT_ALIGN_RIGHT, "Waiting for the computer");
-    b_focus_hdr = button(sc, 570, 8, 126, 30, "Focus 25:00", &font_16, on_focus_hdr, NULL);
+    b_focus_hdr = button(sc, 570, 4, 126, 38, "Focus 25:00", &font_16, on_focus_hdr, NULL);
     lv_obj_set_style_bg_color(b_focus_hdr, H(0x3A3222), 0);
     lv_obj_set_style_radius(b_focus_hdr, 8, 0);
-    tint(lv_obj_get_child(b_focus_hdr, 0), 0xFFD166);
+    tint(lv_obj_get_child(b_focus_hdr, 0), C_WAIT);
     lv_obj_add_flag(b_focus_hdr, LV_OBJ_FLAG_HIDDEN);
-    b_sleep = button(sc, 706, 8, 74, 30, "Sleep", &font_16, on_sleep, NULL);
+    b_office = button(sc, 448, 4, 112, 38, "Office", &font_20, on_tab, (void *)(intptr_t)OFFICE_PAGE);
+    tint(lv_obj_get_child(b_office, 0), 0xffce87);
+    lv_obj_add_flag(b_office, LV_OBJ_FLAG_HIDDEN);
+    b_sleep = button(sc, 706, 4, 74, 38, "Sleep", &font_16, on_sleep, NULL);
     lv_obj_set_style_radius(b_sleep, 8, 0);
     tint(lv_obj_get_child(b_sleep, 0), C_DIM);
     lv_obj_add_flag(b_sleep, LV_OBJ_FLAG_HIDDEN);
@@ -532,10 +586,11 @@ void ui_init(void (*send_line)(const char *)) {
     for (int i = 0; i < 4; i++) page[i] = box(body, 0, 0, 800, 372);
     build_ai(page[0]); build_sessions(page[1]); build_mac(page[2]); build_controls(page[3]);
     for (int i = 0; i < 4; i++) { tabs[i] = button(sc, 20 + i * 192, 424, 184, 48, TAB[i], &font_20, on_tab, (void *)(intptr_t)i); }
-    ai_dot = fill(tabs[0], 110, 20, 8, 8, 0xFFD166, 4);
+    ai_dot = fill(tabs[0], 110, 18, 12, 12, C_WAIT, 6);
     lv_obj_add_flag(ai_dot, LV_OBJ_FLAG_HIDDEN);
+    office_ready = office_init(sc);
     build_alert(sc);
-    toast = fill(sc, 200, 356, 400, 52, 0x262B32, 10);
+    toast = fill(sc, 200, 356, 400, 52, C_TRACK, 10);
     lv_obj_set_style_border_width(toast, 2, 0);
     lv_obj_t *l = text(toast, 10, 12, 376, &font_20, C_TEXT, LV_TEXT_ALIGN_CENTER, "");
     (void)l;
