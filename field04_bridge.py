@@ -1203,10 +1203,16 @@ class Link:
 
     def check_bluetooth(self):
         """Over the cable: give the board this Mac's key when Bluetooth is turned on, and take it back when it's turned off."""
-        if self.radio or not self.acked or time.time() - self.key_sent < 10:
+        if self.radio or not self.acked:
             return
         on, key = load_config().get("bluetooth") is True, load_key()
-        if self.bt is None:
+        if on and key and self.bt == board_id(key):
+            if not self.bt_told:  # it says this only after restarting with the key, once Bluetooth has started
+                self.bt_told = True
+                log("Bluetooth is on. You can unplug the cable")
+        elif time.time() - self.key_sent < 10:
+            return
+        elif self.bt is None:
             if on and not self.bt_told:
                 self.bt_told = True
                 log("Bluetooth needs board firmware 1.6 or newer")
@@ -1214,11 +1220,13 @@ class Link:
             if not self.bt_told:
                 self.bt_told = True
                 log("the board couldn't start Bluetooth, so it only works over USB")
-        elif on and (not key or self.bt != board_id(key)):
-            self.give_key((key or make_key()).hex(), "Bluetooth is on. You can unplug the cable")
+        elif on:
+            self.give_key((key or make_key()).hex(), "the board has the key and is restarting")
         elif not on and key and self.bt in (board_id(key), "failed"):
-            if self.give_key("", "Bluetooth is off"):
+            if self.give_key("", "Bluetooth is off, and the board has forgotten the key"):
                 os.remove(KEY_FILE)
+        else:
+            self.bt_told = False
 
     def give_key(self, text, done):
         self.key_sent, self.key_ok = time.time(), None

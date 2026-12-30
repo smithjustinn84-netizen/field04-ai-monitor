@@ -173,7 +173,7 @@ static void rxTask(void *) {
             handle(line, n, over, false);
             n = 0; over = false;
         }
-        if (cable && millis() - cable > 5000) cable = 0;
+        if (cable && (int32_t)(millis() - cable) > 5000) cable = 0;
         radio_hold(cable);
         if (air && radio_read(air, 8192)) { got++; if (!cable) handle(air, strlen(air), false, true); }
         if (ota_stalled()) restart();

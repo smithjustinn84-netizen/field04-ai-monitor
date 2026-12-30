@@ -44,6 +44,7 @@ void radio_begin() {
     BLEService s = server.createService(SERVICE);
     BLECharacteristic toBoard = s.createCharacteristic(TO_BOARD, BLEProperty::Write, BLEPermission::WriteOpen);   // what's written is checked by wireless.cpp
     toMac = s.createCharacteristic(TO_MAC, BLEProperty::Notify, BLEPermission::None);
+    if (!toBoard || !toMac) return;
     // These run in the Bluetooth task, so they only pass things on.
     server.onConnect([](BLEServer &, const BLEConnInfo &c) {
         uint8_t m[3] = {CONNECTED, (uint8_t)c.getHandle(), (uint8_t)(c.getHandle() >> 8)};

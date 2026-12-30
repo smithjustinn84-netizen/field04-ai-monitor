@@ -71,7 +71,9 @@ cmd_status() {
   for p in /dev/cu.usbmodem*; do
     if [ -e "$p" ]; then port=$p; break; fi
   done
-  case "$(grep -E 'connected on|link lost|waiting for the board' "$LOG" 2>/dev/null | tail -1)" in
+  local last=""
+  launchctl print "$JOB" >/dev/null 2>&1 && last=$(grep -E 'connected on|link lost|waiting for the board' "$LOG" 2>/dev/null | tail -1)
+  case "$last" in
     *"connected on Bluetooth"*) echo "Board:  connected by Bluetooth" ;;
     *) if [ -n "$port" ]; then echo "Board:  plugged in ($port)"
        else echo "Board:  not detected at /dev/cu.usbmodem*"; fi ;;
@@ -120,7 +122,7 @@ os.replace(path + ".new", path)
 PY
   if [ "$1" = off ]; then echo "Bluetooth is off on this Mac. The board forgets this Mac the next time it's plugged in."; return; fi
   echo "Bluetooth is on for this Mac. Setting up the board, which has to be plugged in..."
-  for i in $(seq 1 30); do
+  for i in $(seq 1 60); do
     case "$(tail -c "+$((start + 1))" "$LOG" 2>/dev/null)" in
       *"You can unplug the cable"*) echo "Done. You can move the board to any USB charger. If macOS asks whether \"python\" may use Bluetooth, allow it."; return ;;
       *"needs board firmware"*) echo "The board's firmware is too old. Run: field04 flash" >&2; exit 1 ;;

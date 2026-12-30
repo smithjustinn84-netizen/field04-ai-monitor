@@ -165,11 +165,13 @@ class Cable(unittest.TestCase):
     """Giving the board its key over USB."""
     class Port:
         in_waiting = 0
-        def __init__(self, fw="1.6", bt=""): self.fw, self.bt, self.keys, self.out = fw, bt, [], b""
+        def __init__(self, fw="1.6", bt="", works=True): self.fw, self.bt, self.works, self.keys, self.out, self.dead = fw, bt, works, [], b"", False
+        def restart(self): self.dead, self.out = False, b""; self.bt = (B.board_id(bytes.fromhex(self.keys[-1])) if self.works else "failed") if self.keys[-1] else ""
         def write(self, b):
+            if self.dead: raise B.serial.SerialException("restarting")
             m = json.loads(b); a = {"evt": "ack", "q": m["q"], "fw": f"field04-ai {self.fw}", "ota": 1}
             if "key" in m:
-                self.keys.append(m["key"]); self.bt = B.board_id(bytes.fromhex(m["key"])) if m["key"] else ""; a = {"evt": "key", "ok": True}
+                self.keys.append(m["key"]); self.dead = True; a = {"evt": "key", "ok": True}
             elif self.fw >= "1.6": a["bt"] = self.bt
             self.out += json.dumps(a).encode() + b"\n"
         def read(self, _): b, self.out = self.out, b""; b or time.sleep(0.001); return b
@@ -183,14 +185,17 @@ class Cable(unittest.TestCase):
         B.CONFIG = {"bluetooth": on} if on is not None else {}
         class R: snapshot = lambda _: {}
         k = B.Link(port, None, R()); k.quiet_until = 0
-        for _ in range(4): k.step(0.01)
+        try:
+            for _ in range(4): k.step(0.01)
+        except B.serial.SerialException: port.restart()
         return port
 
     def test_on_and_off(self):
         p = self.run_link(self.Port(), True)
         self.assertEqual(p.keys, [B.load_key().hex()]); self.assertEqual(os.stat(B.KEY_FILE).st_mode & 0o777, 0o600)
-        self.assertIn("unplug the cable", self.logs[-1])
+        self.assertNotIn("unplug", " ".join(self.logs))           # not before Bluetooth is known to work
         self.assertEqual(len(self.run_link(p, True).keys), 1)   # already has it
+        self.assertEqual(sum("unplug the cable" in x for x in self.logs), 1)
         self.assertEqual(self.run_link(p, False).keys[1:], [""]); self.assertFalse(os.path.exists(B.KEY_FILE))
         self.assertNotIn(p.keys[0], " ".join(self.logs))
 
@@ -203,7 +208,8 @@ class Cable(unittest.TestCase):
 
     def test_older_or_failed_board(self):
         self.assertEqual(self.run_link(self.Port(fw="1.5"), True).keys, []); self.assertIn("1.6", self.logs[0]); self.assertEqual(len(self.logs), 1)
-        self.assertEqual(self.run_link(self.Port(bt="failed"), True).keys, [])
+        self.logs.clear(); p = self.run_link(self.Port(works=False), True); self.run_link(p, True)
+        self.assertEqual(len(p.keys), 1); self.assertIn("couldn't start Bluetooth", self.logs[-1]); self.assertNotIn("unplug", " ".join(self.logs))
 
 
 if __name__ == "__main__":
