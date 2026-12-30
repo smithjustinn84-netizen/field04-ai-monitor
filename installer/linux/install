@@ -1,0 +1,138 @@
+#!/bin/bash
+# Installs (or updates) the FIELD-04 bridge on Linux for the signed-in user, and starts it at login.
+# Everything goes in ~/.local/share/field04, plus one systemd user service and the "field04" command. No password.
+UV_VERSION=0.14.0   # downloads Python and the parts; removed again afterwards
+UV_SHA_aarch64=8c02faed8eca1fba99194a9ee56c4795ff78d894bb28559cc2898257d7a88fef
+UV_SHA_x86_64=5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
+PY_VERSION=3.13.18
+FILES="field04_bridge.py field04_pc.py field04-board.bin"
+
+fail() { printf '\nFIELD-04 was not installed: %s\n' "$1"; shift; for l in "$@"; do echo "$l"; done; exit 1; }
+
+cleanup() {
+  [ -z "${STAGE:-}" ] || rm -rf "${STAGE:?}"
+  [ -n "${ACTIVE:-}" ] || [ -z "${NEW_RT:-}" ] || rm -rf "${NEW_RT:?}"
+}
+
+build_runtime() {
+  local v want got
+  echo "Downloading Python and the other parts for this computer..."
+  curl -fsSL --proto '=https' --retry 2 --connect-timeout 15 -o "$STAGE/uv.tgz" \
+    "https://github.com/astral-sh/uv/releases/download/$UV_VERSION/uv-$ARCH-unknown-linux-gnu.tar.gz" ||
+    fail "the download didn't work." "Check the internet connection, then run this again."
+  v="UV_SHA_$ARCH"; want=${!v}; got=$(sha256sum "$STAGE/uv.tgz" | cut -c1-64)
+  [ "$got" = "$want" ] || fail "a downloaded file didn't match its expected checksum, so it was not used."
+  tar -xzf "$STAGE/uv.tgz" -C "$STAGE" --strip-components 1 || fail "a downloaded file couldn't be opened."
+  # Ignore any uv settings already on this computer, and keep everything inside our own folder.
+  for v in $(compgen -e | grep '^UV_'); do unset "$v"; done
+  RT="$DEST/runtime-$(date +%Y%m%d%H%M%S)"; NEW_RT=$RT
+  export UV_NO_CONFIG=1 UV_MANAGED_PYTHON=1 UV_CACHE_DIR="$STAGE/cache" UV_PYTHON_INSTALL_DIR="$RT/python"
+  mkdir "$RT" || fail "couldn't write to $DEST."
+  {
+    "$STAGE/uv" python install -q --no-bin "$PY_VERSION" &&
+    "$STAGE/uv" venv -q --no-project --python "$PY_VERSION" "$RT/venv" &&
+    "$STAGE/uv" pip install -q --python "$RT/venv/bin/python" --require-hashes --only-binary :all: -r "$SRC/requirements.txt"
+  } >"$STAGE/build.txt" 2>&1 || fail "Python or one of its parts couldn't be set up." "$(tail -5 "$STAGE/build.txt")"
+  printf '%s' "$RT_ID" >"$RT/id"
+}
+
+check() {   # loads the bridge the way it will run, without contacting the board or any AI tool
+  (cd "$SRC" && "$RT/venv/bin/python" -B -c 'import field04_bridge as b, usb.core; b.pc.computer().controls(); b.find_port()') >"$STAGE/check.txt" 2>&1
+}
+
+wait_until_running() {   # sets RESULT to connected or waiting
+  local i=0 l
+  while [ $i -lt 100 ]; do
+    l=$(tail -c "+$((LOG_START + 1))" "$LOG" 2>/dev/null)
+    case "$l" in
+      *"connected on"*) RESULT=connected; return 0 ;;
+      *"waiting for the board"* | *"isn't allowed to use the board"* | *"link lost"*) RESULT=waiting; return 0 ;;
+    esac
+    sleep 0.2; i=$((i + 1))
+  done
+  return 1
+}
+
+main() {
+  set -u
+  SRC="$(cd "$(dirname "$0")" && pwd)/files"
+  DEST="${XDG_DATA_HOME:-$HOME/.local/share}/field04"
+  UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/field04-bridge.service"
+  LOG="$DEST/bridge.log"
+  printf 'FIELD-04 installer\n\n'
+  [ "$(id -u)" != 0 ] || fail "run it as yourself, without sudo."
+  for f in curl tar sha256sum systemctl; do command -v "$f" >/dev/null || fail "this needs the '$f' command."; done
+  systemctl --user show-environment >/dev/null 2>&1 || fail "this needs a system that uses systemd, and you signed in normally."
+  case "$(uname -m)" in x86_64) ARCH=x86_64 ;; aarch64 | arm64) ARCH=aarch64 ;; *) fail "there's no version for this processor, $(uname -m)." ;; esac
+  if [ -d "$DEST" ] && [ ! -f "$DEST/.field04-install" ] && [ -n "$(ls -A "$DEST")" ]; then
+    fail "the folder $DEST already exists and wasn't made by this installer." "Nothing was changed."
+  fi
+  trap cleanup EXIT; trap 'exit 1' INT TERM HUP
+  mkdir -p "$DEST" "$(dirname "$UNIT")" "$HOME/.local/bin" && : >"$DEST/.field04-install" || fail "couldn't create $DEST."
+  STAGE=$(mktemp -d "$DEST/.stage.XXXXXX") || fail "couldn't write to $DEST."
+
+  RT_ID="$ARCH $PY_VERSION $(sha256sum "$SRC/requirements.txt" | cut -c1-64)"; RT=""
+  for d in "$DEST"/runtime-*; do [ "$(cat "$d/id" 2>/dev/null)" = "$RT_ID" ] && RT=$d; done
+  if [ -n "$RT" ] && check; then echo "Updating the bridge..."; else
+    build_runtime
+    check || fail "the bridge didn't pass its check on this computer." "$(tail -5 "$STAGE/check.txt")"
+  fi
+
+  # The folders your own terminal searches, so tools installed in unusual places are found.
+  path=$("${SHELL:-/bin/bash}" -lic 'printf "\n@@PATH=%s\n" "$PATH"' 2>/dev/null </dev/null | sed -n 's/^@@PATH=//p' | tail -1)
+  path="${path:-$PATH}:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+  esc() { printf '%s' "$1" | sed 's/[\\"]/\\&/g; s/%/%%/g'; }
+  cat >"$STAGE/unit" <<U
+[Unit]
+Description=FIELD-04 desk screen
+
+[Service]
+ExecStart="$(esc "$RT/venv/bin/python")" "$(esc "$DEST/field04_bridge.py")"
+WorkingDirectory=$(esc "$DEST")
+Environment="PATH=$(esc "$path")"
+StandardOutput=append:$(esc "$LOG")
+StandardError=append:$(esc "$LOG")
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+U
+
+  # Switch over. Up to here, an existing install hasn't been touched and is still running.
+  trap '' INT TERM HUP
+  mkdir "$STAGE/old"
+  systemctl --user stop field04-bridge.service 2>/dev/null
+  for f in $FILES; do [ -f "$DEST/$f" ] && mv "$DEST/$f" "$STAGE/old/$f"; done
+  [ -f "$UNIT" ] && cp "$UNIT" "$STAGE/old/unit"
+  for f in $FILES; do [ -f "$SRC/$f" ] && cat "$SRC/$f" >"$DEST/$f"; done
+  KEPT=1; [ -f "$DEST/config.json" ] || { KEPT=""; cat "$SRC/config.json" >"$DEST/config.json"; }
+  cat "$STAGE/unit" >"$UNIT"
+  LOG_START=$(cat "$LOG" 2>/dev/null | wc -c); RESULT=""
+  systemctl --user daemon-reload
+  if systemctl --user enable -q field04-bridge.service && systemctl --user start field04-bridge.service && wait_until_running; then
+    ACTIVE=1
+  else
+    why=$(tail -c "+$((LOG_START + 1))" "$LOG" 2>/dev/null | tail -5)
+    systemctl --user disable -q --now field04-bridge.service 2>/dev/null
+    for f in $FILES; do rm -f "${DEST:?}/${f:?}"; [ -f "$STAGE/old/$f" ] && mv "$STAGE/old/$f" "$DEST/$f"; done
+    if [ -f "$STAGE/old/unit" ]; then
+      cat "$STAGE/old/unit" >"$UNIT"; systemctl --user daemon-reload; systemctl --user enable -q --now field04-bridge.service
+      fail "the new version didn't start, so the previous one was put back." "$why"
+    fi
+    rm -f "${UNIT:?}"; systemctl --user daemon-reload
+    fail "the bridge didn't start." "$why"
+  fi
+  for f in field04 uninstall; do cat "$(dirname "$SRC")/$f" >"$DEST/$f"; chmod 755 "$DEST/$f"; done
+  link="$HOME/.local/bin/field04"
+  if [ ! -e "$link" ] || [ "$(readlink "$link")" = "$DEST/field04" ]; then ln -sfn "$DEST/field04" "$link"; fi
+  for d in "$DEST"/runtime-*; do [ "$d" = "$RT" ] || rm -rf "${d:?}"; done
+
+  printf '\nFIELD-04 is installed and starts by itself when you sign in.\n'
+  if [ "$RESULT" = connected ]; then echo "  Board: connected"; else echo "  Board: not connected yet. Plug it in by USB"; fi
+  [ -f /etc/udev/rules.d/70-field04.rules ] || [ "$RESULT" = connected ] ||
+    printf '  Most Linux systems need your permission before a program can use the board. Run this once:\n    %s allow-usb\n' "$link"
+  [ -n "$KEPT" ] && echo "  Your existing config.json was kept"
+  echo "  Commands: $link status | logs | restart | print | uninstall"
+}
+main "$@"; exit

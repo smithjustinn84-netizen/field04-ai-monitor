@@ -8,3 +8,4 @@ __pycache__/
 .DS_Store
 # Built by installer/build.sh and published as a release download
 installer/*.zip
+installer/*.tar.gz
