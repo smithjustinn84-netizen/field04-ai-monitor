@@ -1,5 +1,6 @@
 # Day-to-day helper for the FIELD-04 bridge on Windows.
-param([string]$Do = 'status', [string]$Opt = '')
+# Not param(): PowerShell would take "--yes" and "-f" for the names of parameters.
+$Do = if ($args.Count) { "$($args[0])" } else { 'status' }; $Opt = "$($args[1])"
 if (-not $env:LOCALAPPDATA) { 'This account has no app data folder.'; exit 1 }
 $Dest = Join-Path $env:LOCALAPPDATA 'FIELD-04'; $Log = "$Dest\bridge.log"; $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Find-Bridge { Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains("$Dest\field04_bridge.py") } }
