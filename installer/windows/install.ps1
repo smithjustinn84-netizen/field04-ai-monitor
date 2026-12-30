@@ -94,7 +94,8 @@ $newRt = $null
 Set-ItemProperty $RunKey 'FIELD-04' $line
 Copy-Item "$PSScriptRoot\field04.ps1" "$Dest\field04.ps1"
 $bin = Join-Path $env:USERPROFILE '.local\bin'; New-Item -ItemType Directory -Force $bin | Out-Null
-Set-Content "$bin\field04.cmd" "@powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\FIELD-04\field04.ps1`" %* & exit /b" -Encoding Ascii
+# "(goto)" ends the batch file first, so that uninstalling can remove it without a complaint from Windows
+Set-Content "$bin\field04.cmd" "@(goto) 2>nul & powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%LOCALAPPDATA%\FIELD-04\field04.ps1`" %*" -Encoding Ascii
 Get-ChildItem $Dest -Directory -Filter 'runtime-*' | Where-Object { $_.FullName -ne $rt } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force $Stage -ErrorAction SilentlyContinue
 
