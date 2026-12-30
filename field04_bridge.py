@@ -17,8 +17,8 @@ The board is on USB, or on Bluetooth once that's turned on (see "Bluetooth" belo
 Where the AI numbers come from (all on this Mac; no login tokens are read):
   Claude  limits: `claude -p "/usage"` (uses no tokens). Context: the last turn in ~/.claude/projects.
           On a Mac, FIELD-04 Status can also report activity in Claude desktop Chat and Projects.
-  Codex   limits and context: the last turn in ~/.codex/sessions, so they update when Codex is used.
-  Gemini  limits: `agy usage --json`. Activity: Antigravity's conversation list. Context: each chat's
+  Codex   limits and context: the last turn in ~/.codex/sessions. Activity: turn events and the local turn index.
+  Gemini  limits: `agy usage --json`. Activity: Antigravity's app and CLI conversation lists. Context: each chat's
           own database. That format is undocumented, so an Antigravity update could make it disappear.
 Alerts: an agent that worked for a while and finished, or Claude asking a question or for approval of a plan.
           Codex and Gemini don't record that they're waiting for an answer, and no agent records that it's
@@ -28,6 +28,7 @@ An agent that isn't on this Mac is left off the screen, and appears by itself on
 import asyncio, base64, ctypes, glob, hashlib, hmac, json, os, re, shutil, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback, uuid, zlib
 from contextlib import closing
 from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import psutil
@@ -54,6 +55,7 @@ ASLEEP, IDLE, WAITING, WORKING, FINISHED = range(5)
 NONE, UNKNOWN = -1, -2  # "there is no such limit" and "not known right now"
 USAGE_EVERY = 300
 RECENT = 48 * 3600
+QUIET = 15 * 60
 
 _CONFIG_PATH = os.path.join(HERE, "config.json")
 _config_mtime = None
@@ -334,7 +336,7 @@ def mood_of(working, age, end):
     """Only explicit questions require intervention. Silence isn't a question."""
     if end == "ask":
         return WAITING
-    if working and age < 900:
+    if working and age < QUIET:
         return WORKING
     if end == "done" and 0 <= age < 30:
         return FINISHED
@@ -548,69 +550,205 @@ class Claude:
         return t.timestamp()
 
 
+def open_session_files(names, folder):
+    """For quiet turns only, check whether the original app still has this log open."""
+    files = {}
+    prefix = os.path.normcase(os.path.join(HOME, folder, ""))
+    try:
+        for p in psutil.process_iter(["name"]):
+            if (p.info["name"] or "").lower().removesuffix(".exe") not in names:
+                continue
+            try:
+                started = p.create_time()
+                for f in p.open_files():
+                    path = os.path.normcase(f.path)
+                    if path.startswith(prefix):
+                        files[path] = min(started, files.get(path, started))
+            except (OSError, psutil.Error):
+                pass
+    except (OSError, psutil.Error):
+        pass  # Process inspection is optional.
+    return files
+
+
 class Codex:
+    MARKERS = {"task_started", "task_complete", "turn_aborted", "turn_failed", "task_failed"}
+    TAIL = 3_000_000
+
     def __init__(self):
         self.cache, self.limits, self.read_at = {}, {}, 0
 
+    @staticmethod
+    def marker_time(d):
+        # A restored log can have today's envelope timestamp on every old event.
+        p = d["payload"]
+        when = p.get("started_at" if p["type"] == "task_started" else "completed_at")
+        return when if isinstance(when, (float, int)) and when > 0 else stamp(d)
+
     def parse(self, path):
         with open(path, encoding="utf-8") as f:
-            meta = (json.loads(f.readline()).get("payload") or {})
-        r = {"sub": not isinstance(meta.get("source"), str), "id": meta.get("id"), "cwd": meta.get("cwd") or "", "working": None}
-        for d in tail_json(path, 3_000_000):
-            p = d.get("payload") or {}
+            meta = json.loads(f.readline()).get("payload") or {}
+        # Review workers and subagents have their own logs. They aren't separate user threads.
+        if (not isinstance(meta.get("source"), str) or meta["source"] == "subagent" or
+                meta.get("thread_source") in ("guardian_review", "subagent")):
+            return None
+        r = {"id": meta.get("id") or path, "cwd": meta.get("cwd") or "", "working": None}
+        for d in tail_json(path, self.TAIL):
+            if not isinstance(d, dict) or not isinstance(d.get("payload"), dict):
+                continue
+            p = d["payload"]
             t = p.get("type") if d.get("type") == "event_msg" else d.get("type")
-            # Settings edits and token refreshes must not replay a completion.
-            if "at" not in r and t in ("task_started", "task_complete", "turn_aborted", "item_completed",
-                                       "response_item", "agent_message", "agent_reasoning", "user_message") and stamp(d):
+            if t == "response_item" and p.get("type") == "configuration_update":
+                continue
+            if "at" not in r and t in ("item_completed", "response_item", "agent_message", "agent_reasoning", "user_message") and stamp(d):
                 r["at"] = stamp(d)
-            if t in ("task_started", "task_complete", "turn_aborted") and r["working"] is None:
+            if t in self.MARKERS and r["working"] is None and self.marker_time(d):
                 r["working"], r["end"] = t == "task_started", "done" if t == "task_complete" else None
-                if not r["working"] and stamp(d):
-                    r["at"] = stamp(d)
+                r["turn"] = p.get("turn_id")
+                # Settings edits and token refreshes must not replay a completion.
+                if not r["working"] or "at" not in r:
+                    r["at"] = self.marker_time(d)
             elif t == "turn_context" and "model" not in r:
                 r["model"] = p.get("model")
             elif t == "token_count":
-                if "ctx" not in r and p.get("info"):
-                    r["ctx"], r["win"] = p["info"]["last_token_usage"]["total_tokens"], p["info"].get("model_context_window") or 0
+                info = p.get("info") or {}
+                used = (info.get("last_token_usage") or {}).get("total_tokens")
+                if "ctx" not in r and isinstance(used, int):
+                    r["ctx"], r["win"] = used, info.get("model_context_window") or 0
                 rl = p.get("rate_limits")
-                if "rl" not in r and rl and rl.get("limit_id") in (None, "codex"):
+                if "rl" not in r and isinstance(rl, dict) and rl.get("limit_id") in (None, "codex"):
                     r["rl"] = (stamp(d), rl)
             if {"ctx", "model", "rl"} <= r.keys() and r["working"] is not None:
                 break
-        # A long turn may push task_started out of the bounded log tail.
-        if r["working"] is None and "at" in r and os.path.getsize(path) > 3_000_000:
-            r["working"] = True
         return r
+
+    def older_marker(self, path):
+        """A large image or tool result can push the real turn boundary out of the tail."""
+        with open(path, "rb") as f:
+            pos, carry = f.seek(0, 2), b""
+            while pos:
+                n = min(256 * 1024, pos)
+                pos -= n
+                f.seek(pos)
+                lines = f.read(n).split(b"\n")
+                lines[-1] += carry
+                carry = lines[0][:self.TAIL] if pos else b""
+                for line in reversed(lines[1:] if pos else lines):
+                    if b'"event_msg"' not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                        kind = (d.get("payload") or {}).get("type")
+                        if d.get("type") == "event_msg" and kind in self.MARKERS and self.marker_time(d):
+                            return kind, self.marker_time(d)
+                    except (ValueError, AttributeError, TypeError):
+                        continue
+        return None, 0
+
+    @staticmethod
+    def history():
+        # Read only the indexed turn state. Do not copy the (potentially gigabyte-sized)
+        # item history, and never create a database on an older Codex installation.
+        path = Path(HOME) / ".codex" / "thread_history_1.sqlite"
+        try:
+            if path.is_file():
+                return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.025)
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def indexed_turn(db, s, size):
+        # The index can lag the log. Never let an older turn override a new one.
+        row = db.execute("""SELECT t.turn_id, t.status, t.started_at, t.completed_at
+            FROM thread_turns t JOIN thread_history_projection_state p USING(thread_id)
+            WHERE t.thread_id = ? AND p.next_rollout_byte_offset = ?
+            ORDER BY t.rollout_ordinal DESC LIMIT 1""", (s["id"], size)).fetchone()
+        if row and (not s.get("turn") or row[0] == s["turn"]):
+            return row
+
+    def activity(self, path, size, s, turn):
+        at = s.get("at", 0)
+        if turn:
+            _, status, start, finish = turn
+            if status == "inProgress":
+                return max(at, start or 0), True, None
+            if status in ("completed", "failed", "interrupted"):
+                return finish or at or start or 0, False, "done" if status == "completed" else None
+        if s["working"] is None and size > self.TAIL:
+            if "older" not in s:
+                s["older"] = self.older_marker(path)
+            kind, marker_at = s["older"]
+            if marker_at and (kind != "task_started" or not at):
+                at = marker_at
+            return at, kind == "task_started", "done" if kind == "task_complete" else None
+        return at, s["working"], s.get("end")
 
     def sessions(self):
         names = {}
         try:
-            for l in open(f"{HOME}/.codex/session_index.jsonl", encoding="utf-8"):
-                d = json.loads(l); names[d["id"]] = d["thread_name"]
-        except (OSError, ValueError, KeyError):
+            with open(f"{HOME}/.codex/session_index.jsonl", encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        d = json.loads(line)
+                        names[d["id"]] = d["thread_name"]
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except (OSError, ValueError):
             pass
-        out, seen, best = [], {}, (self.read_at, None)
-        for m, p in recent(f"{HOME}/.codex/sessions/*/*/*/*.jsonl")[:40]:
-            c = self.cache.get(p)
-            if not c or c[0] != m:
-                c = (m, self.parse(p))
-            seen[p], s = c, c[1]
-            if s.get("rl") and s["rl"][0] > best[0]:
-                best = s["rl"]
-            if s["sub"] or time.time() - s.get("at", 0) > RECENT:
-                continue
-            m = s["at"]
-            model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
-            out.append({"a": 1, "id": p, "busy": bool(s["working"]), "end": s.get("end"), "at": m, "m": mood_of(s["working"], time.time() - m, s.get("end")), "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
-                        "t": names.get(s["id"]) or os.path.basename(s["cwd"]) or "Codex chat", "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"})
+        now, out, seen, best = time.time(), {}, {}, (self.read_at, None)
+        db, writers = self.history(), None
+        try:
+            for _, path in recent(f"{glob.escape(HOME)}/.codex/sessions/*/*/*/*.jsonl"):
+                try:
+                    stat = os.stat(path)
+                    key = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                    c = self.cache.get(path)
+                    if not c or c[0] != key:
+                        c = (key, self.parse(path))
+                    seen[path], s = c, c[1]
+                    if not s:
+                        continue
+                    if s.get("rl") and s["rl"][0] > best[0]:
+                        best = s["rl"]
+                    turn = None
+                    if db is not None:
+                        try:
+                            turn = self.indexed_turn(db, s, stat.st_size)
+                        except sqlite3.Error:
+                            db.close()
+                            db = None
+                    at, working, end = self.activity(path, stat.st_size, s, turn)
+                    if not at or now - at >= RECENT:
+                        continue
+                    if end and now - at >= 60:
+                        end = None  # Don't alert on a turn that finished while the computer slept.
+                    mood = mood_of(working, now - at, end)
+                    if working and mood != WORKING and turn and turn[1] == "inProgress":
+                        if writers is None:
+                            writers = open_session_files({"codex"}, ".codex/sessions")
+                        if writers.get(os.path.normcase(path), float("inf")) <= at + 1:
+                            mood = WORKING
+                    model = re.sub(r"^Gpt", "GPT", (s.get("model") or "Codex").replace("-", " ").title())
+                    cid = s["id"]
+                    if cid in out and (at, not working) <= (out[cid]["at"], not out[cid]["busy"]):
+                        continue
+                    out[cid] = {"a": 1, "id": f"codex:{cid}", "busy": mood == WORKING, "end": end, "at": at, "m": mood,
+                                "ctx": s.get("ctx", -1), "win": s.get("win", 0), "model": model,
+                                "t": names.get(cid) or os.path.basename(s["cwd"]) or "Codex chat",
+                                "u": f"{model} \u00b7 {os.path.basename(s['cwd'])}"}
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+                    continue  # A file may have just been created or archived during this scan.
+        finally:
+            if db is not None:
+                db.close()
         self.cache = seen
-        out.sort(key=lambda s: -s["at"])
         if best[1]:
             self.read_at, self.limits = best[0], {"h5": (NONE, None), "wk": (NONE, None)}
             for w in (best[1].get("primary"), best[1].get("secondary")):
-                if w:
+                if isinstance(w, dict) and isinstance(w.get("window_minutes"), (int, float)) and isinstance(w.get("used_percent"), (int, float)):
                     self.limits["h5" if w["window_minutes"] <= 1440 else "wk"] = (round(w["used_percent"]), w.get("resets_at"))
-        return out
+        return sorted(out.values(), key=lambda s: -s["at"])
 
 
 def proto(b, depth=0):
@@ -651,23 +789,43 @@ def copy_db(src, dst):
             shutil.copyfile(src + x, dst + x)
 
 
+def db_key(path):
+    # Both the main file and the write-ahead log can change independently.
+    key = []
+    for p in (path, path + "-wal"):
+        try:
+            st = os.stat(p)
+            key.append((p, st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            if p == path:
+                return []
+    return key
+
+
 class Gemini:
+    ROOTS = ("antigravity", "antigravity-cli")
+    STOPPED = {"CANCELLED", "CANCELED", "ABORTED", "ERROR", "FAILED", "STOPPED", "KILLED"}
+
     def __init__(self):
-        self.running, self.finished = set(), {}
+        self.running, self.finished, self.latest = {}, {}, {}
         self.rows, self.key, self.limits, self.read_at, self.cache = [], None, {}, 0, {}
+
+    def chat_dbs(self, cid):
+        if not re.fullmatch(r"[\w-]+", cid):
+            return []
+        return [f"{HOME}/.gemini/{root}/conversations/{cid}.db" for root in self.ROOTS]
 
     def context(self, cid):
         """(tokens used, window, model) from a chat's newest step, or (-1, 0, "Antigravity")."""
-        found = [f for f in glob.glob(f"{HOME}/.gemini/antigravity*/conversations/{cid}.db")]
-        if not found:
-            return -1, 0, "Antigravity"
-        f = max(found, key=os.path.getmtime)
-        key = [os.path.getmtime(f + x) for x in ("", "-wal") if os.path.exists(f + x)]
+        res = (-1, 0, "Antigravity")
+        options = [db_key(path) for path in self.chat_dbs(cid)]
+        key = max(options, key=lambda option: max((k[1] for k in option), default=0), default=[])
+        if not key:
+            return res
         if self.cache.get(cid, (None,))[0] != key:
-            res = (-1, 0, "Antigravity")
             try:
                 with tempfile.TemporaryDirectory() as d:
-                    copy_db(f, f"{d}/c.db")
+                    copy_db(key[0][0], f"{d}/c.db")
                     with closing(sqlite3.connect(f"{d}/c.db")) as c:
                         row = c.execute("select data from gen_metadata order by idx desc limit 1").fetchone()
                 got = {}
@@ -676,47 +834,116 @@ class Gemini:
                 used, win, name = got.get((1, 9, 10, 1)), got.get((1, 9, 10, 4)), got.get((1, 21), b"")
                 if isinstance(used, int) and isinstance(win, int) and 0 < used <= win and 8000 <= win <= 20_000_000:
                     res = (used, win, re.sub(r"^Gemini ", "", name.decode("utf-8", "ignore")) or "Antigravity")
-            except (sqlite3.Error, ValueError, IndexError, AttributeError, OSError):
+            except (sqlite3.Error, ValueError, IndexError, AttributeError, OSError, TypeError):
                 pass
             self.cache[cid] = (key, res)
         return self.cache[cid][1]
 
+    @staticmethod
+    def timestamp(when):
+        d = datetime.fromisoformat(str(when).replace(" +", "+").replace("Z", "+00:00"))
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).timestamp()
+
+    @staticmethod
+    def read_rows(path):
+        # The CLI and app have different schema versions. Only parentage identifies
+        # child conversations reliably (the CLI can label even roots non_top_level).
+        with tempfile.TemporaryDirectory() as d:
+            copy_db(path, f"{d}/summary.db")
+            with closing(sqlite3.connect(f"{d}/summary.db")) as c:
+                cols = {row[1] for row in c.execute("PRAGMA table_info(conversation_summaries)")}
+                fields = ["conversation_id", "title", "step_count", "last_modified_time", "status",
+                          "not_fully_idle", "killed", "app_data_dir"]
+                select = ", ".join(name if name in cols else "NULL" for name in fields)
+                where = ["coalesce(nesting_depth, 0) = 0"]
+                if "parent_conversation_id" in cols:
+                    where.append("coalesce(parent_conversation_id, '') = ''")
+                return c.execute(f"SELECT {select} FROM conversation_summaries WHERE {' AND '.join(where)}").fetchall()
+
+    def summaries(self):
+        dbs = [f"{HOME}/.gemini/{root}/conversation_summaries.db" for root in self.ROOTS]
+        key = [item for path in dbs for item in db_key(path)]
+        if key == self.key:
+            return self.rows
+        rows, ranks, now = {}, {}, time.time()
+        for root, path in zip(self.ROOTS, dbs):
+            if not os.path.isfile(path):
+                continue
+            try:
+                source = self.read_rows(path)
+            except (OSError, sqlite3.Error) as e:
+                log("could not read the Antigravity list:", root, type(e).__name__)
+                key = None  # Retry even if the database hasn't changed.
+                continue
+            for cid, title, steps, when, status, busy, killed, origin in source:
+                try:
+                    at, steps = self.timestamp(when), int(steps or 0)
+                except (ValueError, OverflowError, TypeError, OSError):
+                    continue
+                if not isinstance(cid, str) or not cid or now - at >= RECENT:
+                    continue
+                status = str(status).upper().removeprefix("CASCADE_RUN_STATUS_")
+                if str(killed).lower() in ("1", "true"):
+                    status = "KILLED"
+                # The same ID often occurs in both lists. An older mirror must
+                # never erase new work or bring back an already finished turn.
+                owner = os.path.basename(os.path.normpath(str(origin))) == root
+                rank = (at, status in self.STOPPED, owner, steps, status == "RUNNING")
+                if cid not in ranks or rank > ranks[cid]:
+                    ranks[cid] = rank
+                    rows[cid] = (cid, title, steps, at, status, busy)
+        # If a source disappears, don't revive a stale RUNNING mirror or
+        # mistake its older IDLE record for a completion.
+        for cid, rank in ranks.items():
+            if rank[0] < self.latest.get(cid, 0):
+                del rows[cid]
+            else:
+                self.latest[cid] = rank[0]
+        self.latest = {cid: at for cid, at in self.latest.items() if now - at < RECENT}
+        self.rows, self.key = list(rows.values()), key
+        return self.rows
+
     def sessions(self):
-        dbs = [f"{HOME}/.gemini/{d}/conversation_summaries.db" for d in ("antigravity", "antigravity-cli")]
-        files = [f + x for f in dbs for x in ("", "-wal") if os.path.exists(f + x)]
-        key = [(f, os.path.getmtime(f)) for f in files]
-        if key != self.key:  # read a private copy, so Antigravity's own database is never locked
-            rows = {}
-            with tempfile.TemporaryDirectory() as d:
-                for i, f in enumerate(dbs):
-                    if not os.path.exists(f):
-                        continue
-                    copy_db(f, f"{d}/{i}.db")
-                    try:
-                        with closing(sqlite3.connect(f"{d}/{i}.db")) as c:
-                            for r in c.execute("select conversation_id, title, step_count, last_modified_time, status, not_fully_idle from conversation_summaries "
-                                               "where nesting_depth = 0 order by last_modified_time desc limit 8"):
-                                rows[r[0]] = r
-                    except sqlite3.Error as e:
-                        log("could not read the Antigravity list:", e)
-            self.rows, self.key = list(rows.values()), key
-        out, running, finished = [], set(), {}
-        for cid, title, steps, when, status, busy in self.rows:
-            t = datetime.fromisoformat(re.sub(r"(\.\d{1,6})\d*", lambda m: m[1].ljust(7, "0"), str(when)).replace(" +", "+"))
-            t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
-            if time.time() - t < RECENT:
-                working = str(status).endswith("RUNNING") or str(busy) in ("1", "true")
-                # A summary at rest is not by itself proof of completion.
-                if working:
-                    running.add(cid)
-                elif (cid in self.running or self.finished.get(cid) == t) and not any(
-                        word in str(status).upper() for word in ("CANCEL", "ABORT", "ERROR", "FAIL", "STOP")):
-                    finished[cid] = t
-                end = "done" if cid in finished else None
-                used, win, model = self.context(cid)
-                out.append({"a": 2, "id": cid, "busy": working, "end": end, "at": t, "m": mood_of(working, time.time() - t, end), "ctx": used, "win": win, "model": model,
-                            "t": title or "Antigravity chat", "u": f"{model} \u00b7 {steps} steps"})
+        now, out, running, finished = time.time(), [], {}, {}
+        writers = None
+        for cid, title, steps, at, status, busy in self.summaries():
+            if now - at >= RECENT:
+                continue
+            active = status == "RUNNING" or str(busy).lower() in ("1", "true")
+            working = active and status not in self.STOPPED and now - at < QUIET
+            if status == "RUNNING" and not working:
+                # Summaries can stall while steps continue in the individual chat.
+                # Neither an open idle tab nor a recent file touch alone counts.
+                if writers is None:
+                    writers = open_session_files({"language_server", "agy", "antigravity"}, ".gemini")
+                for path in self.chat_dbs(cid):
+                    if writers.get(os.path.normcase(path), float("inf")) <= at + 1:
+                        updated = max((k[1] / 1e9 for k in db_key(path)), default=0)
+                        if now - updated < QUIET:
+                            working = True
+                            break
+            if working:
+                running[cid] = now
+            elif not active and status in ("IDLE", "COMPLETED", "SUCCEEDED"):
+                # A status change may reuse the last step timestamp. Time the
+                # animation from observation, unless we missed it during sleep.
+                if cid in self.running and now - self.running[cid] < 30:
+                    finished[cid] = (at, now)
+                elif cid in self.finished and self.finished[cid][0] == at:
+                    finished[cid] = self.finished[cid]
+            end = "done" if cid in finished else None
+            if end:
+                at = finished[cid][1]
+            mood = WORKING if working else mood_of(False, now - at, end)
+            out.append({"a": 2, "id": cid, "busy": working, "end": end, "at": at, "m": mood,
+                        "ctx": -1, "win": 0, "model": "Antigravity", "t": title or "Antigravity chat", "u": "", "steps": steps})
         self.running, self.finished = running, finished
+        # Count and track every root, but only open chat databases for rows
+        # that can appear on the board or supply the avatar's context meter.
+        for s in sorted(out, key=session_order)[:7]:
+            s["ctx"], s["win"], s["model"] = self.context(s["id"])
+            s["u"] = f"{s['model']} \u00b7 {s['steps']} steps"
+        self.cache = {s["id"]: self.cache[s["id"]] for s in out if s["id"] in self.cache}
         return sorted(out, key=lambda s: -s["at"])
 
     def poll(self):

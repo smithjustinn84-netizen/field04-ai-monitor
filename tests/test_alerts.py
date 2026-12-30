@@ -68,7 +68,7 @@ class Records(unittest.TestCase):
     def test_gemini_requires_observed_completion(self):
         g = B.Gemini()
         g.key, g.context = [], lambda cid: (-1, 0, "")
-        now = stamp()
+        now = time.time()
         def state(status):
             g.rows = [("chat", "Title", 4, now, status, 0)]
             return g.sessions()[0]["m"]

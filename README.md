@@ -125,6 +125,15 @@ An agent with chats from the last two days is shown too, wherever it's installed
 
 Boards with firmware older than 1.2 keep three columns and say "Not installed" instead. To get the new layout, [update the firmware](#1-set-up-the-board).
 
+### Multiple projects and threads
+
+The bridge counts active threads across projects before choosing the seven chats to show. Two busy threads in the same project also show **2 working**. When one finishes, the avatar keeps working until the last one stops. Each thread can still send its own completion alert.
+
+- **Codex** uses the local session logs and checks the read-only turn index when it matches the log. Internal reviews and subagents don't add extra threads. The logs also work on their own if the index is missing or behind.
+- **Gemini** covers Antigravity projects and `agy` CLI conversations. The bridge uses the newest update for each conversation ID across the two lists. A mirrored chat counts once. Nested tasks don't add to the count.
+
+These checks use the last two days of local activity, including background projects. A remote thread needs a local activity record to appear. A tab left open by itself doesn't count as work.
+
 ### Claude desktop Chat and Projects on a Mac
 
 Claude Code writes activity to local files. Desktop chats and project threads can run without updating those files. To include them, run `field04 claude-status` and enable **FIELD-04 Status** under **System Settings → Privacy & Security → Device Control and Data Access**. On older macOS versions this is called **Accessibility**. If the app isn't listed, click **+**, press ⇧⌘G and enter `~/Library/Application Support/FIELD-04/FIELD-04 Status.app`. The bridge picks up the change automatically. Leave Python's permissions unchanged.
@@ -147,7 +156,9 @@ On firmware 1.9 the crew also plays on its own after 45–120 seconds of quiet i
 
 Look for a tiny portrait before payback. The crew remembers who actually got hit, even if you leave the office. A catch earns no grudge. Scores fade after twelve other events, clear on reboot and never chain off a retaliation. Only working and idle agents participate. An alert or a pending question stops the action. The jokes never send commands or change agent status.
 
-The office and dashboard share the same live state. **Your turn** means a recorded question or plan approval. It takes priority over work in another chat. A completed turn gets a **Finished** animation for 30 seconds. For Gemini, the bridge infers completion from a running chat going quiet, excluding known failures and cancellations. The bridge treats a task with no recorded activity for 15 minutes as idle and puts agents to sleep after six hours of inactivity. An unresolved recorded question stays visible while the chat remains on the recent list.
+The office and dashboard share the same live state. **Your turn** means a recorded question or plan approval. It takes priority over work in another chat. A completed turn gets a **Finished** animation for 30 seconds. For Gemini, the bridge must see a running chat return to idle or report success. Known failures and cancellations don't trigger a finish.
+
+Ordinarily a quiet task becomes idle after 15 minutes and falls asleep after six hours. A quiet Codex turn can stay active if the current index still says it's running and the original process still has that log open. An Antigravity chat with a delayed running status also needs recent writes to its open chat database. An unresolved recorded question stays visible while the chat remains on the recent list.
 
 The office requires board firmware 1.8 or later. Update the bridge too so finished and idle chats get their correct labels.
 
@@ -242,7 +253,7 @@ Accessibility is a broad macOS permission. Only the separate FIELD-04 Status app
 - `field04_bridge.py`: the main program. With [uv](https://docs.astral.sh/uv/), `uv run --script field04_bridge.py --print` shows the data without needing a board.
 - `macos/build-status.sh` builds the optional Mac helper beside the bridge using Apple command line tools. Run `open -ng "./FIELD-04 Status.app" --args --request` once to request permission for a source checkout. The Mac installer build includes this helper automatically.
 - `firmware/`: the board's program (PlatformIO, LVGL) and `firmware/flash.sh`. When you change it, raise `FW` in `main.cpp`: boards are only sent a higher version.
-- `tests/run.sh`: tests alerts, and board updates with the real bridge and update code against a stand-in board. Run `pio run` in `firmware/` once first.
+- `tests/run.sh`: tests concurrent agent activity, alerts, night dimming, Bluetooth and updates with a stand-in board. Run `pio run` in `firmware/` once first.
 - `firmware/sim/preview.sh OUT`: draws every page on the Mac and checks office transitions, taps, and all six throw directions. Run `pio run` in `firmware/` once first to download LVGL. With Pillow installed, `python3 firmware/sim/office_gif.py OUT/sim OUT/office.gif` captures three exchanges without waiting for the automatic timer. Use `python3 firmware/sim/office_gif.py OUT/sim OUT/pranks --reel` for every scene and a reproducible revenge sequence. The simulator also checks randomized scheduling, grudge expiry, touch controls, interruption and frame cleanup.
 - `docs/`: the zero-install WebSerial flasher deployed to GitHub Pages by `.github/workflows/release-firmware.yml`.
 - `installer/`: the Mac installer and `field04` CLI helper. If the bridge needs a new Python package, add it to `requirements.txt` with its hashes (`uv pip compile --universal --generate-hashes`).

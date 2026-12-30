@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests alerts, night dimming, board updates and Bluetooth without a board. Run "pio run -d firmware" once first.
+# Tests agent states, alerts, night dimming, board updates and Bluetooth without a board. Run "pio run -d firmware" once first.
 # Needs a C++ compiler, OpenSSL's headers and Python with the bridge's packages: PYTHON=python3 tests/run.sh, or leave PYTHON out to let uv supply them.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,7 +14,7 @@ read -ra crypto <<<"${CRYPTO:-$(pkg-config --cflags --libs libcrypto)} -Itests/s
 c++ -std=c++17 -O1 -Wall -Wextra -Ifirmware/.pio/libdeps/field04/ArduinoJson/src tests/fake_radio.cpp firmware/src/wireless.cpp "${crypto[@]}" -o "$work/fake_radio"
 if [ -n "${PYTHON:-}" ]; then run=("$PYTHON"); else run=(uv run -q --with pyserial --with psutil --with pycryptodome python); fi
 export FAKE_BOARD="$work/fake_board" FAKE_RADIO="$work/fake_radio"
-pids=(); names=(alerts claude_desktop night bluetooth update)   # side by side, because each has its own files
+pids=(); names=(alerts claude_desktop parallel_sessions night bluetooth update)   # side by side, because each has its own files
 for t in "${names[@]}"; do "${run[@]}" -B "tests/test_$t.py" >"$work/$t.txt" 2>&1 & pids+=($!); done
 bad=0
 for i in "${!names[@]}"; do wait "${pids[$i]}" || bad=1; echo "== ${names[$i]}"; cat "$work/${names[$i]}.txt"; done
